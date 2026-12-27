@@ -16,11 +16,6 @@ internal sealed class WigleCsvImporter : ICaptureImporter {
     private sealed class Reader : ICaptureReader {
         private static readonly string[] Required = ["MAC", "FirstSeen", "RSSI", "CurrentLatitude", "CurrentLongitude"];
 
-        /// <summary>K stands for Z, an offset such as -07:00, or nothing.</summary>
-        private static readonly string[] TimeFormats =
-        [
-            "yyyy-MM-dd HH:mm:ssK", "yyyy-MM-dd HH:mm:ss.FFFFFFFK", "yyyy-MM-dd'T'HH:mm:ssK", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK",
-        ];
 
         /// <summary>Columns that become measurements. All others are passed on as named fields.</summary>
         private static readonly HashSet<string> Measurements = new(StringComparer.OrdinalIgnoreCase) {
@@ -90,11 +85,6 @@ internal sealed class WigleCsvImporter : ICaptureImporter {
         private static double? Real(string text) =>
             double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ? value : null;
 
-        /// <summary>A program that departs from the format and does state an offset is taken at its word.</summary>
-        private static Instant? Time(string text) => DateTimeOffset.TryParseExact(
-            text, TimeFormats, CultureInfo.InvariantCulture,
-            DateTimeStyles.AssumeUniversal, out DateTimeOffset value) ? Instant.From(value) : null;
-
         private static T Guard<T>(Func<T> read) {
             try {
                 return read();
@@ -132,11 +122,11 @@ internal sealed class WigleCsvImporter : ICaptureImporter {
                 named.Add(new SourceField("MAC", address));
             }
 
+            // The format's times are UTC. A program that departs from it and states an offset is taken at its word.
             return new SourceRecord {
                 Key = key,
                 RadioType = type,
                 Identifier = WigleRadio.Identifier(type, address),
-                ObservedAt = Time(Get("FirstSeen")),
                 Latitude = Real(Get("CurrentLatitude")),
                 Longitude = Real(Get("CurrentLongitude")),
                 AltitudeMeters = Real(Get("AltitudeMeters")),
@@ -146,7 +136,7 @@ internal sealed class WigleCsvImporter : ICaptureImporter {
                 Channel = channel,
                 Fields = named,
                 Raw = line,
-            };
+            }.At(SourceTime.FromIso(Get("FirstSeen"), TimeZoneInfo.Utc));
         }
     }
 }

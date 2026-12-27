@@ -5,6 +5,37 @@ namespace SpectrumTrace.Importers;
 
 public readonly record struct SourceField(string Name, string Value);
 
+/// <summary>Whose position a record gives.</summary>
+public enum PositionSubject {
+    /// <summary>Where the receiver was when it heard the device.</summary>
+    Receiver,
+
+    /// <summary>Where the device itself was, either because it said so or because somebody worked it out.</summary>
+    Transmitter,
+}
+
+/// <summary>Why a record has no usable time.</summary>
+public enum TimeIssue {
+    Missing,
+
+    /// <summary>The file has a stand-in such as 1970-01-01, or another time before 1990.</summary>
+    Placeholder,
+
+    Unreadable,
+
+    /// <summary>It is a local time, and nobody has said in which time zone. See <see cref="ImportOptions.TimeZone"/>.</summary>
+    TimeZoneUnknown,
+}
+
+/// <summary>What a change of the clocks did to a local time.</summary>
+public enum ClockShift {
+    /// <summary>The time occurred twice that day. The earlier one was taken.</summary>
+    Repeated,
+
+    /// <summary>The time never occurred that day. It was moved forward by as much as the clocks were.</summary>
+    Skipped,
+}
+
 /// <summary>
 /// One record as a parser read it, before the catalog gives it meaning. Measurements every radio shares have their
 /// own properties; anything else is a named field that the catalog's mappings turn into attributes.
@@ -20,11 +51,23 @@ public sealed record SourceRecord {
 
     public Instant? ObservedAt { get; init; }
 
+    /// <summary>Why <see cref="ObservedAt"/> is missing. Only the readers that also set <see cref="WrittenTime"/> say so.</summary>
+    public TimeIssue? TimeIssue { get; init; }
+
+    /// <summary>The time as the file has it.</summary>
+    public string? WrittenTime { get; init; }
+
+    /// <summary>Set when a change of the clocks made a local time doubtful.</summary>
+    public ClockShift? ClockShift { get; init; }
+
     public Instant? WindowEnd { get; init; }
 
     public double? Latitude { get; init; }
 
     public double? Longitude { get; init; }
+
+    /// <summary>Whose position it is.</summary>
+    public PositionSubject PositionOf { get; init; } = PositionSubject.Receiver;
 
     public double? AccuracyMeters { get; init; }
 

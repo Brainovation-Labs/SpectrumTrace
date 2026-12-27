@@ -10,6 +10,9 @@ public enum ObservationKind {
 
     /// <summary>The source's own summary of a device, without the individual sightings.</summary>
     SourceSummary = 3,
+
+    /// <summary>Where the receiver itself was at one moment. It says nothing about any device.</summary>
+    TrackPoint = 4,
 }
 
 public enum ImportState {

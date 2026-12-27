@@ -3,7 +3,7 @@
 SpectrumTrace is a set of .NET libraries for working with wireless surveys ("wardriving"). It answers two questions:
 
 1. **What is this device?** Rules turn an address, a name and Bluetooth details into findings such as "surveillance camera" or "item tracker", with a confidence and the kind of evidence behind each.
-2. **What is in this capture?** Readers turn the files of WiGLE, Wardrive Go and Kismet into one common kind of record.
+2. **What is in this capture?** Readers turn the files of WiGLE, Wardrive Go, Kismet, airodump-ng and others, packet captures and GPS tracks into one common kind of record.
 
 It has no user interface, keeps no database and makes no network requests, so any .NET 10 program can use it: a desktop app, a web service or a script.
 
@@ -289,28 +289,48 @@ A pack can also state its `license` and `source`. A category has a `code`, a `na
 
 ## Reading captures
 
-| Format | Code | Records |
-|---|---|---|
-| WiGLE CSV, also compressed with gzip | `wigle_csv` | One per sighting |
-| Wardrive Go CSV, also compressed with gzip | `wardrive_go_csv` | One per sighting |
-| WiGLE app, database backup | `wigle_sqlite` | One per sighting |
-| Wardrive Go, database from a backup | `wardrive_go_sqlite` | One per logged sighting, then a summary per device |
-| Kismet database (`.kismet`) | `kismet_db` | One per packet that has a position, then a summary per device |
+| Format | Code | Records | Support |
+|---|---|---|---|
+| WiGLE CSV | `wigle_csv` | One per sighting | Tested |
+| WiGLE app, database backup | `wigle_sqlite` | One per sighting | Tested |
+| Wardrive Go CSV | `wardrive_go_csv` | One per sighting | Tested |
+| Wardrive Go, database from a backup | `wardrive_go_sqlite` | One per logged sighting, then a summary per device | Tested |
+| Wardrive Go, aircraft (JSON) | `wardrive_go_aircraft` | A summary per aircraft | Tested |
+| Kismet database (`.kismet`) | `kismet_db` | One per packet that has a position, then a summary per device | Tested |
+| Kismet XML (`.netxml`) | `kismet_netxml` | A summary per network and per client | **Experimental** |
+| Kismet CSV (`.kismet.csv`) | `kismet_csv` | A summary per network | **Experimental** |
+| airodump-ng log (`.log.csv`) | `airodump_log` | One per reading | Tested, except positions |
+| airodump-ng CSV (`-01.csv`) | `airodump_summary` | A summary per access point and per client | Tested |
+| Packet capture (`.pcap`, `.cap`) | `pcap` | One per Wi-Fi frame that names its sender | Tested, except positions and PPI headers |
+| Packet capture (`.pcapng`) | `pcapng` | One per Wi-Fi frame that names its sender | **Experimental** |
+| KML | `kml` | Depends on the program, see [below](#kml-and-kmz) | Tested with WiGLE's files |
+| KMZ | `kmz` | The same as KML | **Experimental** |
+| GPX track | `gpx` | One per track point | Tested |
+| NMEA log of a GPS receiver | `nmea` | One per point with a fix | **Experimental** |
+| Vistumbler detailed CSV | `vistumbler_csv` | One per reading | **Experimental** |
+
+**Experimental** means that a reader was written from descriptions of the format and tested with made-up files, or that the real files lacked something important, such as signal strengths. Compare what it gives with what you expect. `CaptureFormat.Untested` says what exactly hasn't been checked.
+
+Every format except databases and KMZ can also be compressed with gzip.
 
 ```csharp
 using SpectrumTrace.Importers;
 
 string path = Path.GetFullPath("capture.csv"); // Must be a full path.
-string? format = CaptureFormats.Detector.Detect(path);
+CaptureFormat? format = CaptureFormats.Find(CaptureFormats.Detector.Detect(path));
 if (format is null) {
     Console.WriteLine("SpectrumTrace can't read this file.");
     return;
 }
 
-string parser = format == "wardrive_go_csv" ? "wigle_csv" : format; // One importer reads both kinds of CSV.
-ICaptureImporter importer = CaptureFormats.Importers.Single(i => i.ParserKey == parser);
+if (format.Support == FormatSupport.Experimental) {
+    Console.WriteLine($"{format.Name} is experimental. Not checked: {format.Untested}");
+}
 
-using ICaptureReader reader = importer.Open(path, new ImportOptions());
+// Only a few formats need the time zone. Ask the user for it, because a wrong one shifts everything by hours.
+ImportOptions options = new(TimeZone: format.NeedsTimeZone ? TimeZoneInfo.Local : null);
+
+using ICaptureReader reader = format.Importer.Open(path, options);
 foreach (SourceRecord record in reader.Read()) {
     Console.WriteLine(record.Problem is null
         ? $"{record.ObservedAt} {record.RadioType} {record.Identifier} {record.Signal} dBm"
@@ -324,9 +344,9 @@ foreach ((string note, long count) in reader.Notes) {
 
 - **Files are recognized by their contents,** never by their names.
 - **Files are never changed.** Databases are opened read-only, and no journal files appear next to them.
-- **Records come one at a time,** so the file is never loaded as a whole. Call `Read` once per reader, and open the file again for another pass.
+- **Records come one at a time,** so the file is never loaded as a whole. The one exception is the small aircraft list. Call `Read` once per reader, and open the file again for another pass.
 - **The order is always the same** for the same file and options, and so is each record's `Key`. An interrupted import can therefore continue where it stopped.
-- **A bad line doesn't end the import.** It becomes a record with a `Problem` and, for text files, its original text in `Raw`.
+- **A bad line doesn't end the import.** It becomes a record with a `Problem` and, for text files, its original text in `Raw`. airodump-ng's CSV files can contain network passwords; those are never read, and `Raw` leaves them out.
 - **`Notes` count what didn't become a record,** such as packets without a position. They are complete once `Read` has ended.
 - **`PrivacyZones`** lists the zones that are switched on in a Wardrive Go backup. The records aren't filtered by them: the backup contains sightings in those zones, and it is up to your program to leave them out.
 - **`DescribeSession`** says what the file knows about a record's `Session`, such as the phone or the receiver.
@@ -339,10 +359,12 @@ foreach ((string note, long count) in reader.Notes) {
 | `RadioType` | The **file's own word** for the radio, such as `WIFI`, `BLE` or `IEEE802.11/Wi-Fi AP` |
 | `Identifier` | The device's address. For cell towers, `mcc-mnc-area-cell`. |
 | `ObservedAt`, `WindowEnd` | When, in UTC. `WindowEnd` is set for records that cover a stretch of time. |
+| `WrittenTime`, `TimeIssue`, `ClockShift` | The time as the file has it, why there is no `ObservedAt`, and whether a change of the clocks made a local time doubtful. A phone that didn't know the time yet writes 1970; such records get no `ObservedAt`. The readers of Wardrive Go's and Kismet's databases don't set these properties. |
 | `Latitude`, `Longitude`, `AltitudeMeters`, `AccuracyMeters` | Where, in degrees and meters |
+| `PositionOf` | Whose position it is: the `Receiver`'s, or the `Transmitter`'s own |
 | `Signal`, `SignalMean` | Signal strength in dBm |
 | `FrequencyMhz`, `Channel` | For Wi-Fi, and for whatever Kismet gives a frequency |
-| `Kind` | `RawEncounter` (one sighting), `Windowed` (several packets combined) or `SourceSummary` (the file's own summary of a device) |
+| `Kind` | `RawEncounter` (one sighting), `Windowed` (several packets combined), `SourceSummary` (the file's own summary of a device) or `TrackPoint` (where the receiver was; no device) |
 | `PacketCount` | How many packets or sightings are behind it, if known |
 | `Session` | Groups what one receiver captured in one go |
 | `Fields` | Everything else, under the names the file uses |
@@ -355,6 +377,52 @@ foreach ((string note, long count) in reader.Notes) {
 ### Kismet: combining packets
 
 Kismet stores every packet, which can make millions of records. `new ImportOptions(KismetReduction: 5)` combines up to five consecutive packets of a device from the same receiver, provided that they lie within ten seconds. The result has their mean position, the strongest signal, and the mean signal. The choices are 1 (off), 2 and 5.
+
+### Local times
+
+airodump-ng and older versions of Kismet write the local time of the capturing computer, without saying where it was. For these formats `NeedsTimeZone` is true, and `Open` throws an `ImportFormatException` unless you set `ImportOptions.TimeZone`.
+
+airodump-ng also writes a packet capture with UTC times. If that file is still in the same folder under its original name (`survey-01.cap` beside `survey-01.csv`), the time zone is checked against it. A zone that can't be right is refused, and the message says which offset from UTC the computer's clock had.
+
+- A time that occurred twice, because the clocks were set back, is taken as the earlier one. `ClockShift` is then `Repeated`.
+- A time that never occurred, because the clocks were set forward, is moved forward by as much. `ClockShift` is then `Skipped`.
+- KML files of unknown programs can also have local times. Without a time zone their records have no `ObservedAt`, and `TimeIssue` is `TimeZoneUnknown`.
+
+### airodump-ng and Kismet's text files
+
+- The log repeats the last reading of a device many times a second. All of them are returned.
+- A signal of 0 or -1 means that the adapter measured none. `Signal` is then null, and the field `power` or `best_signal` has the original text.
+- Clients have the fields `associated_bssid` (the access point they were connected to) and `probed_ssid` (a network they asked for).
+- airodump-ng writes names without quotes, so a comma in a name that a client asked for can't be told from the end of the name.
+
+### Packet captures
+
+- A frame is credited to its **transmitter**, never to its "source", which can be a machine behind an access point that was never on the air.
+- Acknowledgements and similar frames don't name their sender. They are only counted in `Notes`, as are damaged frames.
+- Only headers and network names are read, never what people sent.
+- Signal strengths come from a radiotap or PPI header. Captures without one, such as those of airodump-ng, have none. Positions come from Kismet's additions to pcapng and from PPI.
+- A capture that breaks off in the middle of a packet is read up to there, and `cut_off_end` is noted.
+
+### KML and KMZ
+
+| Layout | Records |
+|---|---|
+| Export of the WiGLE app | A summary per device: the strongest signal, but the last time and position |
+| Download from WiGLE.net | A summary per device. The position is WiGLE's estimate of where the **transmitter** is. |
+| WiGLE site survey | One per sighting |
+| Any other program | Placemarks that give a hardware address under a usual name, such as `BSSID` or `MAC`. If no device occurs twice, they count as summaries. |
+
+The WiGLE app saves its KML files in Latin-1 although they claim to be UTF-8. Letters such as "é" are read correctly and counted as `latin_characters`. For other characters, such as "’" or Chinese ones, the app writes a question mark, so names are more reliable in its database.
+
+`DescribeSession` tells which layout most of a file has. Other placemarks become records with a `Problem`.
+
+WiGLE.net labels its times with an offset such as `-07:00`, although they are UTC. This showed when a download was compared with the phone that had made the recordings. They are read as UTC, and `WrittenTime` keeps the original.
+
+A zip file counts as KMZ if a KML file is the only capture in it.
+
+### Tracks
+
+GPX files and NMEA logs give records of the kind `TrackPoint`, without a radio or a device. In a GPX file, `Session` separates the segments of the track; its waypoints and planned routes are only counted. From NMEA logs the sentences RMC and GGA are used, and moments without a fix are only counted.
 
 ### Zip files
 
@@ -545,7 +613,8 @@ Console.WriteLine($"Channel {WifiChannel.FromFrequency(2437)}");
 | A rule pack has a mistake | A `Result` whose `Error` says what is wrong |
 | A list isn't one the library knows | `RegistryFile.Read` returns null |
 | A file isn't a capture | `Detect` returns null |
-| One line of a CSV file is unreadable | A record with a `Problem` |
+| One line of a text file is unreadable | A record with a `Problem` |
+| A time zone is missing or contradicts the packet capture beside the file | `ImportFormatException` when opening it |
 | A capture is damaged as a whole | `ImportFormatException` when opening or reading it. A database can also cause a `SqliteException`. |
 | A file in an archive is damaged | `InvalidDataException` |
 | An unknown radio type or attribute | `ArgumentException` |
@@ -560,7 +629,7 @@ A `DeviceIdentifier`, a `RuleSet`, a `RadioCatalog` and everything in `CaptureFo
 
 - **Findings are likely, not proven.** Names can be imitated, one manufacturer makes many things, and randomized addresses say nothing about a manufacturer.
 - **The starter rules can't be complete.** Finding nothing doesn't mean that nothing is there.
-- **Only the formats listed above can be read.**
+- **Only the formats listed above can be read,** and some of them are experimental.
 - **Translating field names is up to your program,** as described above.
 
 ## Privacy and responsible use
@@ -594,7 +663,7 @@ Warnings count as errors. Package versions are locked. The workflow in `.github/
 **To add a capture format:**
 
 1. Write a class that implements `ICaptureImporter`, and a reader that implements `ICaptureReader`. The reader must always give the same records in the same order.
-2. Add it to `CaptureFormats.Importers`, and teach `FormatDetector` to recognize the file by its contents.
+2. Add it to `CaptureFormats.All`, and a signature to `FormatDetector` that recognizes the file by its contents. Mark it as experimental until it has been checked against real files.
 3. Add tests with made-up data, including damaged files.
 
 **To change the starter rules,** edit `starter-rules.json` and raise its `version`. Only use facts whose source you can name, and add the source to [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Don't copy from GPL-licensed projects: the notices explain why.

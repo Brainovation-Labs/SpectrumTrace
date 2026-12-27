@@ -44,6 +44,7 @@ public sealed class WigleTests : IDisposable {
     [Theory]
     [InlineData("2026-03-01 12:00:00 MST")]
     [InlineData("03/01/2026 12:00")]
+    [InlineData("1970-01-01 00:00:00")]
     public void A_time_that_can_not_be_placed_is_not_guessed(string written) => Assert.Null(Assert.Single(ReadCsv(_folder.Text(
         TestFolder.WigleHeader + $"02:00:00:00:00:01,Cafe,[ESS],{written},6,2437,-60,10,20,0,5,,,WIFI\n"))).ObservedAt);
 
@@ -121,13 +122,16 @@ public sealed class WigleTests : IDisposable {
                                        ('02:00:00:00:00:02', '', 7936, 'Misc', 'E', '', 76, '0000fe9f-0000-1000-8000-00805f9b34fb'),
                                        ('02:00:00:00:00:03', 'Never seen', 2437, '', 'W', '', 0, '');
             INSERT INTO location VALUES (7, '02:00:00:00:00:01', -60, 10.5, 20.5, 100, 4, 1772366400000),
-                                        (9, '02:00:00:00:00:02', 127, 10.5, 20.5, 100, 4, 1772366401000);
+                                        (9, '02:00:00:00:00:02', 127, 10.5, 20.5, 100, 4, 1772366401000),
+                                        (11, '02:00:00:00:00:02', -70, 10.5, 20.5, 100, 4, 0);
             """);
         using ICaptureReader reader = new WigleDatabaseImporter().Open(file, new ImportOptions());
 
         List<SourceRecord> records = [.. reader.Read()];
 
-        Assert.Equal(["L7", "L9"], records.Select(r => r.Key));
+        Assert.Equal(["L7", "L9", "L11"], records.Select(r => r.Key));
+        Assert.Equal((new Instant(1772366400000), null), (records[0].ObservedAt, records[0].TimeIssue));
+        Assert.Equal((null, TimeIssue.Placeholder), (records[2].ObservedAt, records[2].TimeIssue)); // The phone didn't know the time yet.
         Assert.Equal((2437, 6), (records[0].FrequencyMhz, records[0].Channel));
         Assert.DoesNotContain(records[0].Fields, f => f.Name == "mfgrid");
         Assert.Null(records[1].FrequencyMhz);

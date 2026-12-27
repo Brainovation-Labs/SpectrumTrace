@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Description>Reads wardriving captures from WiGLE, Wardrive Go and Kismet, record by record. Optional: identifying devices doesn't need it.</Description>
+    <Description>Reads wardriving captures record by record: WiGLE, Wardrive Go, Kismet, airodump-ng, packet captures, KML, GPX and others. Optional: identifying devices doesn't need it.</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\SpectrumTrace.Domain\SpectrumTrace.Domain.csproj" />

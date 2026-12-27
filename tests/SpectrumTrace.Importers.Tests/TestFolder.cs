@@ -29,6 +29,26 @@ internal sealed class TestFolder : IDisposable {
         return file;
     }
 
+    /// <summary>For the readers that look for a second file beside theirs.</summary>
+    public string Named(string name, byte[] content) {
+        string file = Path.Combine(_path, name);
+        File.WriteAllBytes(file, content);
+        return file;
+    }
+
+    /// <summary>A zip file.</summary>
+    public string Archive(params (string Name, string Content)[] files) {
+        using MemoryStream target = new();
+        using (ZipArchive zip = new(target, ZipArchiveMode.Create, leaveOpen: true)) {
+            foreach ((string name, string content) in files) {
+                using Stream entry = zip.CreateEntry(name).Open();
+                entry.Write(Encoding.UTF8.GetBytes(content));
+            }
+        }
+
+        return Bytes(target.ToArray());
+    }
+
     public string Database(string sql) {
         string file = NewPath();
         using SqliteConnection connection = new($"Data Source={file};Pooling=False");
@@ -37,6 +57,14 @@ internal sealed class TestFolder : IDisposable {
         command.CommandText = sql;
         command.ExecuteNonQuery();
         return file;
+    }
+
+    /// <summary>Finds out the format and reads the whole file, as a program would.</summary>
+    public static (string Format, List<SourceRecord> Records, IReadOnlyDictionary<string, long> Notes) Read(string path, string? zone = null) {
+        CaptureFormat format = CaptureFormats.Find(CaptureFormats.Detector.Detect(path)) ?? throw new InvalidOperationException("The file wasn't recognized.");
+        using ICaptureReader reader = format.Importer.Open(path, new ImportOptions(TimeZone: zone is null ? null : TimeZoneInfo.FindSystemTimeZoneById(zone)));
+        List<SourceRecord> records = [.. reader.Read()];
+        return (format.Code, records, reader.Notes);
     }
 
     public void Dispose() => Directory.Delete(_path, recursive: true);

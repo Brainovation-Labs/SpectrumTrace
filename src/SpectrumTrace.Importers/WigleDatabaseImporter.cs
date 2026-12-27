@@ -1,5 +1,4 @@
 using Microsoft.Data.Sqlite;
-using SpectrumTrace.Domain.Values;
 
 namespace SpectrumTrace.Importers;
 
@@ -61,7 +60,6 @@ internal sealed class WigleDatabaseImporter : ICaptureImporter {
                 Key = $"L{row.GetInt64(0)}",
                 RadioType = type,
                 Identifier = WigleRadio.Identifier(type, address),
-                ObservedAt = row.IsDBNull(7) ? null : new Instant(row.GetInt64(7)),
                 Latitude = row.Real(3),
                 Longitude = row.Real(4),
                 AltitudeMeters = row.Real(5),
@@ -70,7 +68,7 @@ internal sealed class WigleDatabaseImporter : ICaptureImporter {
                 FrequencyMhz = megahertz,
                 Channel = channel,
                 Fields = fields,
-            };
+            }.At(row.IsDBNull(7) ? new SourceTime(null, null, TimeIssue.Missing) : SourceTime.FromUnixMilliseconds(row.GetInt64(7)));
         }
     }
 }

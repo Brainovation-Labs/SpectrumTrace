@@ -2,7 +2,11 @@ namespace SpectrumTrace.Importers;
 
 /// <summary>Choices the user makes for an import.</summary>
 /// <param name="KismetReduction">Combine this many consecutive packets of a device into one observation: 1, 2 or 5.</param>
-public sealed record ImportOptions(int KismetReduction = 1);
+/// <param name="TimeZone">
+/// The time zone that the capturing computer's clock was set to. Some formats write local times without saying where;
+/// <see cref="CaptureFormat.NeedsTimeZone"/> tells which. It never affects times that are UTC or state their offset.
+/// </param>
+public sealed record ImportOptions(int KismetReduction = 1, TimeZoneInfo? TimeZone = null);
 
 /// <summary>Reads one family of file formats.</summary>
 public interface ICaptureImporter {
