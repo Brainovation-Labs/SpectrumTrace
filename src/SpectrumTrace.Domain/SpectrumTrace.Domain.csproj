@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Value types for radio surveys, and an extensible catalog of radio types and their attributes. No dependencies.</Description>
+  </PropertyGroup>
+</Project>

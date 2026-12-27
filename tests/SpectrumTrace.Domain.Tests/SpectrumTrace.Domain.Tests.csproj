@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SpectrumTrace.Domain\SpectrumTrace.Domain.csproj" />
+  </ItemGroup>
+</Project>

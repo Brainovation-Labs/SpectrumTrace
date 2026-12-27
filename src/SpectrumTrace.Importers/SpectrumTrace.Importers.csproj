@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Reads wardriving captures from WiGLE, Wardrive Go and Kismet, record by record. Optional: identifying devices doesn't need it.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SpectrumTrace.Domain\SpectrumTrace.Domain.csproj" />
+    <!-- Three of the capture formats are SQLite files. Whoever uses this library gets the package at run time, but
+         doesn't see its types. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" PrivateAssets="compile" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\CsvText.cs" Link="CsvText.cs" />
+    <InternalsVisibleTo Include="SpectrumTrace.Importers.Tests" />
+  </ItemGroup>
+</Project>

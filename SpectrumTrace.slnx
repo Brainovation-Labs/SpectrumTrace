@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SpectrumTrace.Domain/SpectrumTrace.Domain.csproj" />
+    <Project Path="src/SpectrumTrace.Identification/SpectrumTrace.Identification.csproj" />
+    <Project Path="src/SpectrumTrace.Importers/SpectrumTrace.Importers.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SpectrumTrace.Architecture.Tests/SpectrumTrace.Architecture.Tests.csproj" />
+    <Project Path="tests/SpectrumTrace.Domain.Tests/SpectrumTrace.Domain.Tests.csproj" />
+    <Project Path="tests/SpectrumTrace.Identification.Tests/SpectrumTrace.Identification.Tests.csproj" />
+    <Project Path="tests/SpectrumTrace.Importers.Tests/SpectrumTrace.Importers.Tests.csproj" />
+  </Folder>
+</Solution>

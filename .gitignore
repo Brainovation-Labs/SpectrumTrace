@@ -1,0 +1,22 @@
+# Build output
+bin/
+obj/
+artifacts/
+TestResults/
+
+# IDE state
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Real captures reveal where somebody lives, so none belong here
+*.kismet
+*.csv.gz
+*.sqlite
+*.db
+
+# Local-only notes
+*HANDOVER*.md
+*Handover*.md

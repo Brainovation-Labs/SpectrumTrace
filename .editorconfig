@@ -1,0 +1,35 @@
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{csproj,props,json,xml,xaml,razor,css,html,slnx}]
+indent_size = 2
+
+[*.cs]
+csharp_style_namespace_declarations = file_scoped:warning
+dotnet_sort_system_directives_first = true
+# K&R / One True Brace Style.
+csharp_new_line_before_open_brace = none
+csharp_new_line_before_else = false
+csharp_new_line_before_catch = false
+csharp_new_line_before_finally = false
+# Explicit types instead of var.
+csharp_style_var_for_built_in_types = false
+csharp_style_var_when_type_is_apparent = false
+csharp_style_var_elsewhere = false
+dotnet_diagnostic.IDE0008.severity = warning
+# Guards against Visual Basic keywords; this code is only consumed from C#.
+dotnet_diagnostic.CA1716.severity = none
+
+[tests/**.cs]
+# Test names read as sentences: Method_condition_result.
+dotnet_diagnostic.CA1707.severity = none
+
+[src/SpectrumTrace.Domain/Catalog/CatalogEnums.cs]
+# String, Integer and Single are the catalog's own vocabulary.
+dotnet_diagnostic.CA1720.severity = none

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SpectrumTrace.Identification\SpectrumTrace.Identification.csproj" />
+    <ProjectReference Include="..\..\src\SpectrumTrace.Importers\SpectrumTrace.Importers.csproj" />
+  </ItemGroup>
+</Project>

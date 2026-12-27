@@ -1,0 +1,22 @@
+# One line-ending style in the repository: LF, on Windows and Linux alike.
+# Git stores and checks out text as LF regardless of core.autocrlf, and
+# .editorconfig tells editors to write LF, so files never flip on save.
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Binary: never diffed or converted.
+*.png    binary
+*.jpg    binary
+*.ico    binary
+*.ttf    binary
+*.pdf    binary
+*.gz     binary
+*.zip    binary
+*.db     binary
+*.sqlite binary
+*.mbtiles binary
+*.pmtiles binary
+*.kismet binary

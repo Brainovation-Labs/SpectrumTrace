@@ -1,0 +1,21 @@
+<Project>
+  <PropertyGroup Label="Language and rules">
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>10.0-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <PropertyGroup Label="Packages">
+    <!-- Keeps the path of the folder it was built in, which may hold a person's name, out of the libraries. -->
+    <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+    <Version>0.1.0</Version>
+    <Authors>James Taylor</Authors>
+    <Company>Brainovation Labs</Company>
+    <Product>SpectrumTrace</Product>
+    <PackageOutputPath>$(MSBuildThisFileDirectory)artifacts/packages</PackageOutputPath>
+  </PropertyGroup>
+</Project>

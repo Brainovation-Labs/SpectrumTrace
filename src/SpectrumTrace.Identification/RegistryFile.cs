@@ -1,0 +1,106 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+using SpectrumTrace.Text;
+
+namespace SpectrumTrace.Identification;
+
+/// <summary>
+/// Reads the address blocks the IEEE publishes as CSV, and the company identifiers the Bluetooth SIG publishes as YAML.
+/// </summary>
+public static partial class RegistryFile {
+    private static readonly Dictionary<string, (RegistryKind Kind, int Digits)> Blocks = new() {
+        ["MA-L"] = (RegistryKind.IeeeMaL, 6),
+        ["MA-M"] = (RegistryKind.IeeeMaM, 7),
+        ["MA-S"] = (RegistryKind.IeeeMaS, 9),
+    };
+
+    /// <returns>Null when the text isn't one of these lists.</returns>
+    public static Registry? Read(Stream content) {
+        using StreamReader text = new(content, Encoding.UTF8);
+        using CsvLines lines = new(text);
+        while (lines.Next() is { } line) {
+            if (line.StartsWith("company_identifiers:", StringComparison.Ordinal)) {
+                return ReadCompanies(lines);
+            }
+
+            if (CsvText.Split(line) is { } header && header.Contains("Assignment") && header.Contains("Organization Name")) {
+                return ReadBlocks(lines, header);
+            }
+
+            if (line.Length > 0 && line[0] != '#' && line != "---") {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    private static Registry? ReadBlocks(CsvLines lines, List<string> header) {
+        (int registry, int assignment, int organization) =
+            (header.IndexOf("Registry"), header.IndexOf("Assignment"), header.IndexOf("Organization Name"));
+        if (registry < 0) {
+            return null;
+        }
+
+        (RegistryKind Kind, int Digits)? block = null;
+        Dictionary<string, string> entries = [];
+        while (lines.Next() is { } line) {
+            // Addresses, which aren't used here, may span lines.
+            if (lines.Split(line).Fields is not { } fields || fields.Count != header.Count) {
+                continue;
+            }
+
+            block ??= Blocks.TryGetValue(fields[registry], out (RegistryKind, int) known) ? known : null;
+            if (block is not { } expected) {
+                return null;
+            }
+
+            string prefix = fields[assignment].Trim().ToUpperInvariant();
+            string name = fields[organization].Trim();
+            if (prefix.Length == expected.Digits && prefix.All(char.IsAsciiHexDigit) && name.Length > 0) {
+                Add(entries, prefix, name);
+            }
+        }
+
+        return block is { } found && entries.Count > 0 ? new Registry(found.Kind, entries) : null;
+    }
+
+    /// <summary>Understands exactly the YAML this file is written in: pairs of a value and a name, one per line.</summary>
+    private static Registry? ReadCompanies(CsvLines lines) {
+        Dictionary<string, string> entries = [];
+        string? id = null;
+        while (lines.Next() is { } line) {
+            if (CompanyValue().Match(line) is { Success: true } value) {
+                id = int.Parse(value.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
+            } else if (id is not null && CompanyName().Match(line) is { Success: true } name) {
+                Add(entries, id, Unquote(name.Groups[1].Value));
+                id = null;
+            }
+        }
+
+        return entries.Count > 0 ? new Registry(RegistryKind.BtCompany, entries) : null;
+    }
+
+    /// <summary>A few numbers are listed for more than one organization.</summary>
+    private static void Add(Dictionary<string, string> entries, string key, string name) {
+        if (!entries.TryAdd(key, name) && !entries[key].Split(" / ").Contains(name)) {
+            entries[key] += $" / {name}";
+        }
+    }
+
+    private static string Unquote(string text) => text switch {
+        ['\'', .. string inner, '\''] => inner.Replace("''", "'", StringComparison.Ordinal),
+        ['"', .. string inner, '"'] => Escaped().Replace(inner, "$1"),
+        _ => text,
+    };
+
+    [GeneratedRegex(@"^\s*-?\s*value:\s*0x([0-9A-Fa-f]{1,4})\s*$")]
+    private static partial Regex CompanyValue();
+
+    [GeneratedRegex(@"^\s*-?\s*name:\s*(\S.*?)\s*$")]
+    private static partial Regex CompanyName();
+
+    [GeneratedRegex(@"\\([""\\])")]
+    private static partial Regex Escaped();
+}

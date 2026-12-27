@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Says what a Wi-Fi or Bluetooth device is, from its address, names and Bluetooth numbers, using rule packs. Needs no database.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SpectrumTrace.Domain\SpectrumTrace.Domain.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\CsvText.cs" Link="CsvText.cs" />
+    <EmbeddedResource Include="starter-rules.json" LogicalName="starter-rules.json" />
+  </ItemGroup>
+</Project>
