@@ -785,6 +785,8 @@ Warnings count as errors. Package versions are locked. The workflow in `.github/
 
 ## License and notices
 
-**No license has been chosen yet.** Until there is one, don't assume that you may use, change or pass on this code; ask the copyright holder.
+SpectrumTrace is under the [MIT license](LICENSE). You may use, change, pass on and sell it, also as part of a closed program, as long as the copyright notice and the text of the license go along with it. It comes without any warranty.
+
+The license covers this code. It doesn't cover the IEEE and Bluetooth lists, which you supply yourself, or the NuGet packages that the library uses.
 
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) names the sources behind the starter rules and the terms of the lists. It is part of every package.

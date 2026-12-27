@@ -2,7 +2,7 @@
   "code": "starter",
   "name": "SpectrumTrace starter rules",
   "version": 3,
-  "license": "LicenseRef-SpectrumTrace",
+  "license": "MIT",
   "source": "Written for SpectrumTrace. Organizations are matched by name through the registries you load; Bluetooth numbers come from the Bluetooth SIG Assigned Numbers. Other sources are named in the rules.",
   "categories": [
     { "code": "camera", "name": "Cameras and doorbells", "lane": "surveillance", "color": "#C0392B" },
