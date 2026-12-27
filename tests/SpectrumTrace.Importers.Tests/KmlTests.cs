@@ -34,6 +34,7 @@ public sealed class KmlTests : IDisposable {
         Assert.Equal((ObservationKind.SourceSummary, PositionSubject.Receiver), (record.Kind, record.PositionOf));
         Assert.StartsWith(" Café ", record.Fields.Single(f => f.Name == "name").Value, StringComparison.Ordinal);
         Assert.Equal(1, notes["placemarks_wigle_app_export"]);
+        Assert.Equal(("wigle_app_export", true, false), (record.Layout, record.IsChannelDerived, record.LacksOffset));
     }
 
     /// <summary>The WiGLE app says that its files are UTF-8, but they aren't.</summary>
@@ -59,6 +60,7 @@ public sealed class KmlTests : IDisposable {
         Assert.Equal("2026-02-02T02:40:00-07:00", record.WrittenTime);
         Assert.Equal(PositionSubject.Transmitter, record.PositionOf);
         Assert.Contains(new SourceField("name", string.Empty), record.Fields);
+        Assert.Equal(("wigle_net_download", false), (record.Layout, record.LacksOffset));
     }
 
     [Fact]
@@ -68,6 +70,7 @@ public sealed class KmlTests : IDisposable {
 
         Assert.Equal(("02:00:00:00:00:0c", -66, ObservationKind.RawEncounter), (record.Identifier, record.Signal, record.Kind));
         Assert.Equal(new Instant(1_770_000_000_000), record.ObservedAt);
+        Assert.Equal("wigle_site_survey", record.Layout);
     }
 
     [Theory]

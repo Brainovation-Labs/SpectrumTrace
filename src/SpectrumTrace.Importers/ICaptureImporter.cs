@@ -25,6 +25,18 @@ public interface ICaptureReader : IDisposable {
     /// <summary>Places that the file marks as private. They are taken over before its first record is stored.</summary>
     IReadOnlyList<SourcePrivacyZone> PrivacyZones => [];
 
+    /// <summary>
+    /// What the file says about itself as a whole, such as the version of its format and of the program that wrote it.
+    /// Complete once <see cref="Read"/> has ended; only databases and CSV files know it all from the start.
+    /// </summary>
+    IReadOnlyDictionary<string, string> Details => new Dictionary<string, string>();
+
+    /// <summary>
+    /// The devices that a capture lists apart from its packets, without reading the packets. <see cref="Read"/> returns
+    /// the same ones at its end, but whoever wants a packet's network name needs them at the beginning.
+    /// </summary>
+    IEnumerable<SourceRecord> ReadDevices() => [];
+
     /// <summary>What the file says about a session, such as the app and phone that recorded it.</summary>
     IReadOnlyDictionary<string, string> DescribeSession(string session);
 

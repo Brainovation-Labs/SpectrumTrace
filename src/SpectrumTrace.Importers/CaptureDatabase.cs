@@ -15,17 +15,29 @@ internal sealed class CaptureDatabase : IDisposable {
             Pooling = false,
         }.ToString());
         _connection.Open();
+
+        // A stranger may have written the file. Its views and triggers can't call functions that do more than calculate.
+        using SqliteCommand settings = Command("PRAGMA trusted_schema = OFF; PRAGMA query_only = ON;", []);
+        settings.ExecuteNonQuery();
     }
 
+    /// <summary>The number that a program keeps in its database to tell the versions of its tables apart.</summary>
+    public string SchemaVersion => Scalar("PRAGMA user_version").ToString(CultureInfo.InvariantCulture);
+
     public bool HasTables(params string[] tables) =>
-        tables.All(t => Scalar("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = $name", ("$name", t)) == 1);
+        tables.All(t => Scalar("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = $name COLLATE NOCASE", ("$name", t)) == 1);
 
     public bool HasColumn(string table, string column) =>
         Scalar("SELECT count(*) FROM pragma_table_info($table) WHERE name = $column", ("$table", table), ("$column", column)) == 1;
 
+    /// <summary>What to select for a column that not every version of a program writes.</summary>
+    /// <param name="alias">What the query calls the table.</param>
+    public string ColumnOrNull(string table, string alias, string column) => HasColumn(table, column) ? $"{alias}.{column}" : "NULL";
+
+    /// <returns>0 when there is no number.</returns>
     public long Scalar(string sql, params (string Name, object Value)[] parameters) {
         using SqliteCommand command = Command(sql, parameters);
-        return (long)command.ExecuteScalar()!;
+        return command.ExecuteScalar() as long? ?? 0;
     }
 
     /// <summary>Reads rows one at a time. Damage found on the way becomes an error the user can understand.</summary>
@@ -60,13 +72,30 @@ internal sealed class CaptureDatabase : IDisposable {
     }
 }
 
+/// <summary>
+/// SQLite lets every column hold any type, whatever it was declared as. A value of the wrong type counts as missing, and
+/// doesn't cost the rest of the row or the file.
+/// </summary>
 internal static class ReaderExtensions {
+    /// <returns>The text as it is stored, null characters included. Never null.</returns>
     public static string Text(this SqliteDataReader reader, int column) =>
-        reader.IsDBNull(column) ? string.Empty : reader.GetString(column).Replace("\0", null, StringComparison.Ordinal);
+        reader.GetValue(column) as string ?? string.Empty;
 
-    public static double? Real(this SqliteDataReader reader, int column) => reader.IsDBNull(column) ? null : reader.GetDouble(column);
+    public static double? Real(this SqliteDataReader reader, int column) => reader.GetValue(column) switch {
+        double value => value,
+        long value => value,
+        _ => null,
+    };
 
-    public static long Integer(this SqliteDataReader reader, int column) => reader.IsDBNull(column) ? 0 : reader.GetInt64(column);
+    public static long? Integer(this SqliteDataReader reader, int column) => reader.GetValue(column) as long?;
+
+    /// <summary>For measurements. A number that is too large becomes the largest there is, which no measurement can be.</summary>
+    public static int? Whole(this SqliteDataReader reader, int column) =>
+        reader.Integer(column) is { } value ? (int)long.Clamp(value, int.MinValue, int.MaxValue) : null;
+
+    /// <summary>A time in milliseconds since 1970.</summary>
+    public static SourceTime Time(this SqliteDataReader reader, int column) =>
+        reader.Integer(column) is { } value ? SourceTime.FromUnixMilliseconds(value) : new SourceTime(null, null, TimeIssue.Missing);
 }
 
 /// <summary>Adds what a source reported and passes over what it left empty.</summary>
@@ -78,9 +107,9 @@ internal static class SourceFieldExtensions {
     }
 
     /// <summary>For numbers where 0 means "not reported".</summary>
-    public static void AddNumber(this List<SourceField> fields, string name, long value) {
-        if (value != 0) {
-            fields.Add(new SourceField(name, value.ToString(CultureInfo.InvariantCulture)));
+    public static void AddNumber(this List<SourceField> fields, string name, long? value) {
+        if (value is { } number and not 0) {
+            fields.Add(new SourceField(name, number.ToString(CultureInfo.InvariantCulture)));
         }
     }
 }

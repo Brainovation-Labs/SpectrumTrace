@@ -2,6 +2,9 @@ using SpectrumTrace.Domain.Values;
 
 namespace SpectrumTrace.Importers;
 
+/// <param name="IsDerived">Whether the channel was worked out from the frequency.</param>
+internal readonly record struct WifiTuning(int? Megahertz, int? Channel, bool IsDerived);
+
 /// <summary>What WiGLE's CSV files and databases have in common: one column means different things per radio.</summary>
 internal static class WigleRadio {
     public static bool IsWifi(string type) => type is "WIFI" or "W";
@@ -16,12 +19,14 @@ internal static class WigleRadio {
             : address;
 
     /// <summary>Only Wi-Fi puts megahertz in the frequency column. For other radios it is a field of its own.</summary>
-    public static (int? Frequency, int? Channel) Tuning(string type, int? frequency, int? channel) {
+    public static WifiTuning Tuning(string type, int? frequency, int? channel) {
         if (!IsWifi(type)) {
-            return (null, null);
+            return default;
         }
 
         int? megahertz = frequency > 0 ? frequency : null;
-        return (megahertz, channel > 0 ? channel : megahertz is { } value ? WifiChannel.FromFrequency(value) : null);
+        return channel > 0 ? new WifiTuning(megahertz, channel, false)
+            : megahertz is { } value && WifiChannel.FromFrequency(value) is { } derived ? new WifiTuning(megahertz, derived, true)
+            : new WifiTuning(megahertz, null, false);
     }
 }

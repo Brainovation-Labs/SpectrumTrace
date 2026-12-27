@@ -31,6 +31,11 @@ internal readonly partial record struct SourceTime(
             return new(null, text, TimeIssue.Missing);
         }
 
+        // Nearly every time in a large file has this form, which needs no closer look.
+        if (DateTime.TryParseExact(text, "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime plain)) {
+            return FromLocal(plain, zone, text);
+        }
+
         Match match = Iso().Match(text.Trim());
         if (!match.Success) {
             return new(null, text, TimeIssue.Unreadable);
@@ -98,6 +103,7 @@ internal static class SourceTimeExtensions {
         ObservedAt = time.At,
         WrittenTime = time.Written,
         TimeIssue = time.Issue,
+        LacksOffset = time.Wall is not null,
         ClockShift = time.Shift,
     };
 }

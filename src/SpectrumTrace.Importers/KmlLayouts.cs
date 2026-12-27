@@ -35,7 +35,7 @@ internal abstract class KmlLayout {
         KmlPlacemark placemark, string type, string? address, int? frequency, string? name, params (string Name, string? Value)[] others) {
         type = type.ToUpperInvariant();
         address ??= string.Empty;
-        (int? megahertz, int? channel) = WigleRadio.Tuning(type, frequency, null);
+        WifiTuning tuning = WigleRadio.Tuning(type, frequency, null);
 
         // An empty name says that a Wi-Fi network is hidden. For other radios it says nothing.
         name = name == NoName ? string.Empty : name;
@@ -63,8 +63,9 @@ internal abstract class KmlLayout {
             Latitude = placemark.Latitude,
             Longitude = placemark.Longitude,
             AltitudeMeters = placemark.Altitude,
-            FrequencyMhz = megahertz,
-            Channel = channel,
+            FrequencyMhz = tuning.Megahertz,
+            Channel = tuning.Channel,
+            IsChannelDerived = tuning.IsDerived,
             Fields = fields,
         };
     }
@@ -123,7 +124,7 @@ internal sealed partial class WigleNetLayout : KmlLayout {
             placemark, fields.Groups["type"].Value, fields.Groups["id"].Value, null, placemark.Name,
             ("encryption", fields.Groups["encryption"].Value), ("attributes", fields.Groups["attributes"].Value),
             ("estimate_accuracy", fields.Groups["accuracy"].Value))
-            .At(SourceTime.FromIso(written, TimeZoneInfo.Utc) with { Written = written + fields.Groups["offset"].Value }) with {
+            .At(SourceTime.FromIso(written, TimeZoneInfo.Utc) with { Written = written + fields.Groups["offset"].Value, Wall = null }) with {
             Signal = SourceText.Whole(fields.Groups["signal"].Value),
             PositionOf = PositionSubject.Transmitter,
         };
@@ -188,10 +189,12 @@ internal sealed class GenericLayout : KmlLayout {
             placemark.Field("ssid", "networkname") ?? placemark.Name,
             ("capabilities", placemark.Field("capabilities", "authmode", "encryption", "security")),
             ("manufacturer_id", placemark.Field("manufacturerid", "mfgrid", "companyid")));
+        int? channel = SourceText.Whole(placemark.Field("channel"));
         return record.At(time) with {
             Signal = SourceText.Whole(placemark.Field("rssi", "signal", "level", "dbm")),
             AccuracyMeters = SourceText.Real(placemark.Field("accuracy", "accuracymeters")),
-            Channel = SourceText.Whole(placemark.Field("channel")) ?? record.Channel,
+            Channel = channel ?? record.Channel,
+            IsChannelDerived = channel is null && record.IsChannelDerived,
         };
     }
 }

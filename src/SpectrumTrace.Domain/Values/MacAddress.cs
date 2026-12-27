@@ -31,6 +31,17 @@ public readonly record struct MacAddress {
         return (_value >> (48 - (4 * digits))).ToString($"X{digits}", CultureInfo.InvariantCulture);
     }
 
+    /// <summary>Reads the six bytes that go over the air.</summary>
+    public static MacAddress FromBytes(ReadOnlySpan<byte> bytes) {
+        ArgumentOutOfRangeException.ThrowIfNotEqual(bytes.Length, 6);
+        ulong value = 0;
+        foreach (byte part in bytes) {
+            value = (value << 8) | part;
+        }
+
+        return new MacAddress(value);
+    }
+
     /// <summary>
     /// Accepts <c>aa:bb:cc:dd:ee:ff</c>, <c>aa-bb-cc-dd-ee-ff</c>, <c>aabb.ccdd.eeff</c> and <c>aabbccddeeff</c>, in any case.
     /// Separators must be consistent, so a truncated or damaged address is refused instead of being guessed at.
@@ -61,19 +72,26 @@ public readonly record struct MacAddress {
                 continue;
             }
 
-            if (!char.IsAsciiHexDigit(span[i])) {
+            char digit = span[i];
+            if (!char.IsAsciiHexDigit(digit)) {
                 return false;
             }
 
-            value = (value << 4) | (uint)Convert.ToInt32(span[i].ToString(), 16);
+            value = (value << 4) | (uint)(char.IsAsciiDigit(digit) ? digit - '0' : (digit | 0x20) - 'a' + 10);
         }
 
         result = new MacAddress(value);
         return true;
     }
 
-    public override string ToString() {
-        string hex = _value.ToString("x12", CultureInfo.InvariantCulture);
-        return string.Join(':', hex.Chunk(2).Select(pair => new string(pair)));
-    }
+    public override string ToString() => string.Create(17, _value, (text, value) => {
+        for (int i = text.Length - 1; i >= 0; i--) {
+            if (i % 3 == 2) {
+                text[i] = ':';
+            } else {
+                text[i] = "0123456789abcdef"[(int)(value & 0xF)];
+                value >>= 4;
+            }
+        }
+    });
 }

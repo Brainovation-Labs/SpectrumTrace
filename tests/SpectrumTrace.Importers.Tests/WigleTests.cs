@@ -1,3 +1,4 @@
+using SpectrumTrace.Domain.Observations;
 using SpectrumTrace.Domain.Values;
 using SpectrumTrace.Importers;
 
@@ -102,6 +103,27 @@ public sealed class WigleTests : IDisposable {
     }
 
     [Fact]
+    public void A_file_says_what_wrote_it() {
+        using ICaptureReader reader = new WigleCsvImporter().Open(_folder.Text(TestFolder.WigleHeader), new ImportOptions());
+
+        Assert.Equal(("1.6", "2.111", "Test"), (reader.Details["format_version"], reader.Details["appRelease"], reader.Details["model"]));
+    }
+
+    [Theory]
+    [InlineData("6,2437", 2437, 6, false, "")]
+    [InlineData("6,", null, 6, false, "Frequency=")]
+    [InlineData("0,2437", 2437, 6, true, "Channel=0")]
+    [InlineData("0,2000", 2000, null, false, "Channel=0")]
+    public void A_channel_that_only_follows_from_the_frequency_is_marked(
+        string written, int? frequency, int? channel, bool isDerived, string expected) {
+        SourceRecord record = Assert.Single(ReadCsv(_folder.Text(
+            TestFolder.WigleHeader + $"02:00:00:00:00:01,Cafe,[ESS],2026-03-01 12:00:00,{written},-60,10,20,0,5,,,WIFI\n")));
+
+        Assert.Equal((frequency, channel, isDerived), (record.FrequencyMhz, record.Channel, record.IsChannelDerived));
+        Assert.Equal(expected, string.Join(';', record.Fields.Where(f => f.Name is "Frequency" or "Channel").Select(f => $"{f.Name}={f.Value}")));
+    }
+
+    [Fact]
     public void Missing_headings_and_damaged_archives_are_explained() {
         Assert.Throws<ImportFormatException>(() => ReadCsv(_folder.Text("WigleWifi-1.6\nMAC,SSID\n")));
 
@@ -129,7 +151,7 @@ public sealed class WigleTests : IDisposable {
 
         List<SourceRecord> records = [.. reader.Read()];
 
-        Assert.Equal(["L7", "L9", "L11"], records.Select(r => r.Key));
+        Assert.Equal(["L7", "L9", "L11", "N3"], records.Select(r => r.Key));
         Assert.Equal((new Instant(1772366400000), null), (records[0].ObservedAt, records[0].TimeIssue));
         Assert.Equal((null, TimeIssue.Placeholder), (records[2].ObservedAt, records[2].TimeIssue)); // The phone didn't know the time yet.
         Assert.Equal((2437, 6), (records[0].FrequencyMhz, records[0].Channel));
@@ -152,6 +174,67 @@ public sealed class WigleTests : IDisposable {
         using ICaptureReader reader = new WigleDatabaseImporter().Open(file, new ImportOptions());
 
         Assert.Single(reader.Read());
+    }
+
+    /// <summary>The app deletes old sightings, but not the networks, and stores 0 for what it doesn't know.</summary>
+    [Fact]
+    public void Networks_without_sightings_and_the_route_come_after_the_sightings() {
+        string file = _folder.Database(
+            """
+            PRAGMA user_version = 9;
+            CREATE TABLE network (bssid TEXT PRIMARY KEY, ssid TEXT, frequency INT, capabilities TEXT, type TEXT, mfgrid INT, lasttime INT,
+                                  lastlat REAL, lastlon REAL, bestlevel INT, bestlat REAL, bestlon REAL);
+            CREATE TABLE location (_id INTEGER PRIMARY KEY, bssid TEXT, level INT, lat REAL, lon REAL, altitude REAL, accuracy REAL, time INT, mfgrid INT);
+            CREATE TABLE route (_id INTEGER PRIMARY KEY, run_id INT, wifi_visible INT, lat REAL, lon REAL, altitude REAL, accuracy REAL, time INT);
+            INSERT INTO network VALUES ('02:00:00:00:00:01', 'Tag', 0, 'Misc', 'E', 76, 1772366400000, 10, 20, -60, 10, 20),
+                                       ('02:00:00:00:00:02', 'Old', 2437, '[ESS]', 'W', 0, 1772366400000, 10, 20, -70, 11, 21),
+                                       ('02:00:00:00:00:03', 'Older', 2437, '[ESS]', 'W', 0, 1772366400000, 10, 20, 0, 0, 0);
+            INSERT INTO location VALUES (1, '02:00:00:00:00:01', -60, 10, 20, 100, 4, 1772366400000, 6), (2, NULL, -60, 10, 20, 100, 4, 1772366400000, 0);
+            INSERT INTO route VALUES (5, 3, 0, 10.5, 20.5, 100, 4, 1772366400000);
+            """);
+        using ICaptureReader reader = new WigleDatabaseImporter().Open(file, new ImportOptions());
+
+        List<SourceRecord> records = [.. reader.Read()];
+
+        Assert.Equal(["L1", "L2", "N2", "N3", "T5"], records.Select(r => r.Key));
+        Assert.Contains(new SourceField("mfgrid", "6"), records[0].Fields); // Of that sighting, and not of the last one.
+        Assert.Equal((ObservationKind.SourceSummary, -70, 11.0, 21.0), (records[2].Kind, records[2].Signal, records[2].Latitude, records[2].Longitude));
+        Assert.Equal((null, 10.0, 20.0), (records[3].Signal, records[3].Latitude, records[3].Longitude));
+        Assert.Equal((ObservationKind.TrackPoint, "run 3", 10.5, 20.5), (records[4].Kind, records[4].Session, records[4].Latitude, records[4].Longitude));
+        Assert.Equal(2, reader.Notes["networks_without_sightings"]);
+        Assert.Equal(("9", "2"), (reader.Details["schema_version"], reader.Details["sightings"]));
+    }
+
+    [Fact]
+    public void A_database_name_with_null_characters_is_given_as_it_is_stored() {
+        string file = _folder.Database(
+            """
+            CREATE TABLE network (bssid TEXT PRIMARY KEY, ssid TEXT, frequency INT, capabilities TEXT, type TEXT);
+            CREATE TABLE location (_id INTEGER PRIMARY KEY, bssid TEXT, level INT, lat REAL, lon REAL, altitude REAL, accuracy REAL, time INT);
+            INSERT INTO network VALUES ('02:00:00:00:00:01', 'a' || char(0) || 'b', 2437, '[ESS]', 'W');
+            INSERT INTO location VALUES (1, '02:00:00:00:00:01', -60, 10, 20, 0, 4, 1772366400000);
+            """);
+        using ICaptureReader reader = new WigleDatabaseImporter().Open(file, new ImportOptions());
+
+        Assert.Contains(new SourceField("ssid", "a\0b"), Assert.Single(reader.Read()).Fields);
+    }
+
+    [Fact]
+    public void A_value_of_the_wrong_type_costs_only_itself() {
+        string file = _folder.Database(
+            """
+            CREATE TABLE network (bssid TEXT PRIMARY KEY, ssid TEXT, frequency INT, capabilities TEXT, type TEXT);
+            CREATE TABLE location (_id INTEGER PRIMARY KEY, bssid TEXT, level INT, lat REAL, lon REAL, altitude REAL, accuracy REAL, time INT);
+            INSERT INTO network VALUES ('02:00:00:00:00:01', 'Cafe', 'none', '[ESS]', 'W');
+            INSERT INTO location VALUES (1, '02:00:00:00:00:01', 99999999999, 'north', 20.5, x'00', 4, 'today'), (2, '02:00:00:00:00:01', -60, 10, 20, 0, 4, 1772366400000);
+            """);
+        using ICaptureReader reader = new WigleDatabaseImporter().Open(file, new ImportOptions());
+
+        List<SourceRecord> records = [.. reader.Read()];
+
+        Assert.Equal((int.MaxValue, null, 20.5, null, TimeIssue.Missing),
+            (records[0].Signal, records[0].Latitude, records[0].Longitude, records[0].AltitudeMeters, records[0].TimeIssue));
+        Assert.Equal((-60, 10.0), (records[1].Signal, records[1].Latitude));
     }
 
     [Fact]

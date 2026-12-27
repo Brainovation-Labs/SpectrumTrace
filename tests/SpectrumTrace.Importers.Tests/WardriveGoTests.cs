@@ -66,9 +66,33 @@ public sealed class WardriveGoTests : IDisposable {
         Assert.Equal("001-010-12345-678901234", records[0].Identifier);
         Assert.Equal((null, null), (records[0].FrequencyMhz, records[0].Channel));
         Assert.Contains(new SourceField("name", "Test · Mobile"), records[0].Fields);
+        Assert.Contains(new SourceField("written_name", "Test · Mobile · LTE"), records[0].Fields);
         Assert.Contains(new SourceField("name", "Test Mobile"), records[1].Fields);
         Assert.Contains(new SourceField("frequency", "5230"), records[0].Fields);
         Assert.Contains(new SourceField("key", "001010_12345_678901234"), records[0].Fields);
+    }
+
+    /// <summary>The app's list of towers has cells that its other tables lack, and neighbors of which only a part is known.</summary>
+    [Fact]
+    public void Towers_that_only_the_list_of_towers_has_are_added() {
+        (List<SourceRecord> records, IReadOnlyDictionary<string, long> notes) = Read(
+            """
+            CREATE TABLE cell_tower (tech TEXT, mcc TEXT, mnc TEXT, tac INT, cid INT, operator TEXT, best_dbm INT, times_seen INT, first_seen INT, last_seen INT);
+            INSERT INTO cell_tower VALUES
+                ('LTE', '001', '010', 12345, 678901234, 'Test Mobile', -101, 2, 1772366400000, 1772366401000),
+                ('LTE', '001', '010', 12345, 1, 'Test Mobile', -90, 2, 1772366400000, 1772366401000),
+                ('LTE', '001', '010', 12345, 2, 'Test Mobile', -95, 4, 1772366400000, 1772366401000),
+                ('LTE', '', '', NULL, 0, '', -95, 4, 1772366400000, 1772366401000);
+            INSERT INTO observations VALUES
+                ('001010_12345_678901234', 'CELL', 'Test Mobile · LTE', NULL, 'Cell tower', -101, 1, 1772366400000, 1772366400000, NULL, NULL, 5230, 'LTE', 10, 20, 0, 5, 0);
+            INSERT INTO wigle_location VALUES (1, '001010_12345_1', -60, 10, 20, 0, 5, 1772366400000, 1);
+            """);
+
+        SourceRecord tower = Assert.Single(records, r => r.Session == "towers");
+        Assert.Equal(("C3", "LTE", "001-010-12345-2", -95, 4), (tower.Key, tower.RadioType, tower.Identifier, tower.Signal, tower.PacketCount));
+        Assert.Equal([new("name", "Test Mobile"), new("capabilities", "LTE"), new("key", "001010_12345_2")], tower.Fields);
+        Assert.Null(tower.Latitude);
+        Assert.Equal(1, notes["towers_without_identity"]);
     }
 
     /// <summary>An empty name later becomes "hidden network", which would be wrong for a phone that merely looked for one.</summary>
@@ -123,7 +147,7 @@ public sealed class WardriveGoTests : IDisposable {
                 (4, '02:00:00:00:00:aa', -60, 10, 20, 0, 5, 1772366400000, 1);
             """);
 
-        Assert.Equal(["L1", "L2", "L3", "L4", "D1"], records.Select(r => r.Key));
+        Assert.Equal(["L1", "L2", "L3", "L4", "D1", "D2"], records.Select(r => r.Key));
         Assert.Equal(1, notes["networks_without_sightings"]);
         Assert.Equal(2, notes["sightings_in_privacy_zones"]); // At 60° north a degree of longitude is half as wide.
         Assert.Equal(1, notes["privacy_zones_switched_off"]);
@@ -187,10 +211,10 @@ public sealed class WardriveGoTests : IDisposable {
     /// without one is hidden. What the app says about the rest stays beside the record, as in backups without the mark.
     /// </summary>
     [Theory]
-    [InlineData("WIFI", "'Ring'", "NULL", 1, "notable_maker=Ring;notable_category=Ring home camera")]
-    [InlineData("WIFI", "'Ring'", "'[ESS]'", 1, "name=;capabilities=[ESS];notable_maker=Ring;notable_category=Ring home camera")]
+    [InlineData("WIFI", "'Ring'", "NULL", 1, "written_name=Ring;notable_maker=Ring;notable_category=Ring home camera")]
+    [InlineData("WIFI", "'Ring'", "'[ESS]'", 1, "name=;capabilities=[ESS];written_name=Ring;notable_maker=Ring;notable_category=Ring home camera")]
     [InlineData("WIFI", "'Front door'", "'[ESS]'", 1, "name=Front door;capabilities=[ESS];notable_maker=Ring;notable_category=Ring home camera")]
-    [InlineData("BLE", "'Ring'", "NULL", 1, "notable_maker=Ring;notable_category=Ring home camera")]
+    [InlineData("BLE", "'Ring'", "NULL", 1, "written_name=Ring;notable_maker=Ring;notable_category=Ring home camera")]
     [InlineData("WIFI", "'Ring'", "'[ESS]'", 0, "name=Ring;capabilities=[ESS];maker=Ring;category=Ring home camera")]
     [InlineData("WIFI", "'Ring'", "'[ESS]'", null, "name=Ring;capabilities=[ESS];maker=Ring;category=Ring home camera")]
     public void The_label_of_a_recognized_device_is_not_its_name(string type, string name, string capabilities, int? notable, string expected) {

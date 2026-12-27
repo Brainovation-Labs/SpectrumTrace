@@ -26,6 +26,21 @@ public sealed class SourceTimeTests {
         Assert.Equal(text, time.Written);
     }
 
+    /// <summary>Not every zone is whole hours from UTC, and not every change of the clocks is a whole hour.</summary>
+    [Theory]
+    [InlineData("Australia/Lord_Howe", "2026-04-05 01:45:00", "2026-04-04T14:45:00Z", ClockShift.Repeated)]
+    [InlineData("Australia/Lord_Howe", "2026-10-04 02:15:00", "2026-10-03T15:45:00Z", ClockShift.Skipped)]
+    [InlineData("Pacific/Chatham", "2026-07-01 12:00:00", "2026-06-30T23:15:00Z", null)]
+    [InlineData("Asia/Kolkata", "2026-07-01 12:00:00", "2026-07-01T06:30:00Z", null)]
+    [InlineData("America/Denver", "2026-03-08 01:59:59", "2026-03-08T08:59:59Z", null)]
+    [InlineData("America/Denver", "2026-03-08 03:00:00", "2026-03-08T09:00:00Z", null)]
+    [InlineData("America/Denver", "2026-11-01 02:00:00", "2026-11-01T09:00:00Z", null)]
+    public void Unusual_zones_are_converted_exactly(string zone, string text, string expected, ClockShift? shift) {
+        SourceTime time = SourceTime.FromIso(text, TimeZoneInfo.FindSystemTimeZoneById(zone));
+
+        Assert.Equal((Utc(expected), shift), (time.At, time.Shift));
+    }
+
     [Theory]
     [InlineData(null, TimeIssue.Missing)]
     [InlineData(" ", TimeIssue.Missing)]

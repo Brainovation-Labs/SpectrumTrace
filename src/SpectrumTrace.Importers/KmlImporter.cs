@@ -88,12 +88,12 @@ internal sealed class KmlImporter : ICaptureImporter {
                 string key = $"P{placemark.Number}";
                 if (KmlLayout.Read(placemark, _zone) is not var (layout, record)) {
                     _notes.Count("placemarks_without_device");
-                    yield return new SourceRecord { Key = key, Problem = "The placemark names no wireless device.", Raw = placemark.Raw() };
+                    yield return new SourceRecord { Key = key, Problem = "The placemark names no wireless device.", Raw = placemark.Raw(), Session = placemark.Folder };
                     continue;
                 }
 
                 _notes.Count($"placemarks_{layout.Name}");
-                yield return record with { Key = key, Kind = layout.Kind ?? _shape.Value.Kind, Session = placemark.Folder };
+                yield return record with { Key = key, Kind = layout.Kind ?? _shape.Value.Kind, Session = placemark.Folder, Layout = layout.Name };
             }
 
             _notes.Set("latin_characters", _latin.Count);

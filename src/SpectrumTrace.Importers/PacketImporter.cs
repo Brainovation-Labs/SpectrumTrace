@@ -103,20 +103,61 @@ internal enum FrameSender {
 }
 
 /// <summary>
-/// The readable part of a Wi-Fi frame. Only its second address reliably names the radio that sent it. In a frame that
-/// an access point passes on, the "source" is a machine behind it, which was never on the air.
+/// The beginning of a Wi-Fi frame. Only its second address reliably names the radio that sent it. In a frame that an
+/// access point passes on, the "source" is a machine behind it, which was never on the air.
 /// </summary>
 /// <param name="AccessPoint">The access point that a client sent it to, if it did.</param>
-/// <param name="NetworkName">The network it announces or asks for. Empty when it is hidden, null when there is none.</param>
-internal sealed record WifiFrame(string Kind, MacAddress Sender, MacAddress? AccessPoint, string? NetworkName, int? Channel) {
-    private const int Management = 0;
-    private const int Control = 1;
+internal readonly record struct WifiHeader(int Type, int Subtype, MacAddress Sender, MacAddress? AccessPoint) {
+    public const int Management = 0;
+    public const int Control = 1;
     private const int Data = 2;
     private const int Extension = 3;
 
     private const int ReceiverAt = 4;
     private const int SenderAt = 10;
-    private const int HeaderNeeded = 16;
+    private const int Needed = 16;
+
+    public static FrameSender Read(ReadOnlySpan<byte> bytes, out WifiHeader header) {
+        header = default;
+        if (bytes.Length < 10 || (bytes[0] & 0b11) != 0) {
+            return FrameSender.Damaged;
+        }
+
+        int type = (bytes[0] >> 2) & 0b11;
+        int subtype = bytes[0] >> 4;
+        if (type == Control && subtype is 12 or 13) { // "Clear to send" and "acknowledged".
+            return FrameSender.Unnamed;
+        }
+
+        if (type == Extension || (type == Control && subtype is not (2 or 4 or 5 or 8 or 9 or 10 or 11 or 14 or 15))) {
+            return FrameSender.Unsupported;
+        }
+
+        if (bytes.Length < Needed) {
+            return FrameSender.Damaged;
+        }
+
+        Span<byte> sender = stackalloc byte[6];
+        bytes.Slice(SenderAt, 6).CopyTo(sender);
+        if (type == Control) {
+            sender[0] &= 0xFE; // Newer devices use this bit to announce their bandwidth. It isn't part of the address.
+        }
+
+        if ((sender[0] & 1) != 0 || sender.IndexOfAnyExcept((byte)0) < 0) {
+            return FrameSender.Damaged;
+        }
+
+        bool isToAccessPoint = type == Data && (bytes[1] & 0b11) == 0b01;
+        header = new WifiHeader(
+            type, subtype, MacAddress.FromBytes(sender), isToAccessPoint ? MacAddress.FromBytes(bytes.Slice(ReceiverAt, 6)) : null);
+        return FrameSender.Known;
+    }
+}
+
+/// <summary>The readable part of a Wi-Fi frame.</summary>
+/// <param name="AccessPoint">The access point that a client sent it to, if it did.</param>
+/// <param name="NetworkName">The network it announces or asks for. Empty when it is hidden, null when there is none.</param>
+internal sealed record WifiFrame(string Kind, MacAddress Sender, MacAddress? AccessPoint, string? NetworkName, int? Channel) {
     private const int ManagementHeader = 24;
 
     private const int NameElement = 0;
@@ -138,39 +179,16 @@ internal sealed record WifiFrame(string Kind, MacAddress Sender, MacAddress? Acc
 
     public static FrameSender Read(ReadOnlySpan<byte> bytes, out WifiFrame? frame) {
         frame = null;
-        if (bytes.Length < 10 || (bytes[0] & 0b11) != 0) {
-            return FrameSender.Damaged;
+        FrameSender sender = WifiHeader.Read(bytes, out WifiHeader header);
+        if (sender != FrameSender.Known) {
+            return sender;
         }
 
-        int type = (bytes[0] >> 2) & 0b11;
-        int subtype = bytes[0] >> 4;
-        if (type == Control && subtype is 12 or 13) { // "Clear to send" and "acknowledged".
-            return FrameSender.Unnamed;
-        }
-
-        if (type == Extension || (type == Control && subtype is not (2 or 4 or 5 or 8 or 9 or 10 or 11 or 14 or 15))) {
-            return FrameSender.Unsupported;
-        }
-
-        if (bytes.Length < HeaderNeeded) {
-            return FrameSender.Damaged;
-        }
-
-        Span<byte> sender = stackalloc byte[6];
-        bytes.Slice(SenderAt, 6).CopyTo(sender);
-        if (type == Control) {
-            sender[0] &= 0xFE; // Newer devices use this bit to announce their bandwidth. It isn't part of the address.
-        }
-
-        if ((sender[0] & 1) != 0 || sender.IndexOfAnyExcept((byte)0) < 0) {
-            return FrameSender.Damaged;
-        }
-
-        bool isToAccessPoint = type == Data && (bytes[1] & 0b11) == 0b01;
-        (string? name, int? channel) = type == Management ? Elements(bytes, subtype) : (null, null);
-        frame = new WifiFrame(
-            type switch { Management => ManagementKinds.GetValueOrDefault(subtype, "management"), Control => "control", _ => "data" },
-            Address(sender), isToAccessPoint ? Address(bytes.Slice(ReceiverAt, 6)) : null, name, channel);
+        bool isManagement = header.Type == WifiHeader.Management;
+        (string? name, int? channel) = isManagement ? Elements(bytes, header.Subtype) : (null, null);
+        string kind = isManagement ? ManagementKinds.GetValueOrDefault(header.Subtype, "management")
+            : header.Type == WifiHeader.Control ? "control" : "data";
+        frame = new WifiFrame(kind, header.Sender, header.AccessPoint, name, channel);
         return FrameSender.Known;
     }
 
@@ -192,7 +210,4 @@ internal sealed record WifiFrame(string Kind, MacAddress Sender, MacAddress? Acc
 
         return (name, channel);
     }
-
-    private static MacAddress Address(ReadOnlySpan<byte> bytes) =>
-        MacAddress.TryParse(Convert.ToHexString(bytes), out MacAddress address) ? address : throw new InvalidOperationException("Six bytes are always an address.");
 }

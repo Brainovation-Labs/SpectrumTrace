@@ -14,73 +14,74 @@ internal sealed class WigleCsvImporter : ICaptureImporter {
     public ICaptureReader Open(string path, ImportOptions options) => new Reader(path);
 
     private sealed class Reader : ICaptureReader {
-        private static readonly string[] Required = ["MAC", "FirstSeen", "RSSI", "CurrentLatitude", "CurrentLongitude"];
+        private static readonly string[] Required = ["MAC", "FirstSeen"];
 
-
-        /// <summary>Columns that become measurements. All others are passed on as named fields.</summary>
-        private static readonly HashSet<string> Measurements = new(StringComparer.OrdinalIgnoreCase) {
-            "MAC", "FirstSeen", "Channel", "Frequency", "RSSI", "CurrentLatitude", "CurrentLongitude",
-            "AltitudeMeters", "AccuracyMeters", "Type",
-        };
+        private const string FormatName = "WigleWifi-";
 
         private readonly CsvLines _lines;
         private readonly Dictionary<string, string> _details = [];
         private readonly List<string> _columns;
-        private readonly Dictionary<string, int> _positions;
+        private readonly Positions _at;
         private readonly Dictionary<string, long> _notes = [];
         private readonly bool _isWardriveGo;
 
+        /// <summary>How many fields a row needs at least, so that it says what was heard and when.</summary>
+        private readonly int _needed;
+
+        private (string Text, SourceTime Time) _last = (string.Empty, new SourceTime(null, string.Empty, TimeIssue.Missing));
+
         public Reader(string path) {
             _lines = new CsvLines(CsvText.Open(path));
-            foreach (string item in (_lines.Next() ?? string.Empty).Split(',')) {
+            string first = (Guard(_lines.Next) ?? string.Empty).Replace("\0", null, StringComparison.Ordinal);
+            foreach (string item in first.Split(',')) {
                 string[] pair = item.Split('=', 2);
                 if (pair.Length == 2) {
                     _details[pair[0].Trim()] = pair[1].Trim();
                 }
             }
 
+            string format = first.Split(',')[0].Trim();
+            Details = new Dictionary<string, string>(_details) {
+                ["format_version"] = format.StartsWith(FormatName, StringComparison.Ordinal) ? format[FormatName.Length..] : format,
+            };
             _isWardriveGo = _details.GetValueOrDefault("appRelease", string.Empty).StartsWith("WardriveGo", StringComparison.OrdinalIgnoreCase);
-            _columns = CsvText.Split(_lines.Next() ?? string.Empty) ?? [];
-            _positions = _columns.Index().DistinctBy(c => c.Item, StringComparer.OrdinalIgnoreCase)
+            _columns = [.. (_lines.NextRow(0, _ => true)?.Fields ?? []).Select(c => c.Trim())];
+            Dictionary<string, int> positions = _columns.Index().DistinctBy(c => c.Item, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(c => c.Item, c => c.Index, StringComparer.OrdinalIgnoreCase);
-            if (!Required.All(_positions.ContainsKey)) {
+            if (!Required.All(positions.ContainsKey)) {
                 _lines.Dispose();
                 throw new ImportFormatException("The file's column headings are missing or not the ones WiGLE uses.");
             }
+
+            _at = new Positions(_columns, positions);
+            _needed = Math.Max(Math.Max(_at.Address, _at.FirstSeen), _at.Type) + 1;
         }
 
         public IReadOnlyDictionary<string, long> Notes => _notes;
 
+        public IReadOnlyDictionary<string, string> Details { get; }
+
         public IReadOnlyDictionary<string, string> DescribeSession(string session) => _details;
 
         public IEnumerable<SourceRecord> Read() {
-            long number = 0;
-            while (Guard(_lines.Next) is { } line) {
-                number++;
-                if (line.Length == 0) {
-                    continue;
+            while (Guard(() => _lines.NextRow(_columns.Count, IsRow)) is { } row) {
+                if (row.NulCharacters > 0) {
+                    _notes["nul_characters"] = _notes.GetValueOrDefault("nul_characters") + row.NulCharacters;
                 }
 
-                string key = $"R{number}";
-                (List<string>? fields, int used) = Guard(() => _lines.Split(line));
-                number += used;
-                if (fields is not null && fields.Any(f => f.Contains('\0', StringComparison.Ordinal))) {
-                    _notes["rows_with_nul_characters"] = _notes.GetValueOrDefault("rows_with_nul_characters") + 1;
-                    fields = fields.ConvertAll(f => f.Replace("\0", null, StringComparison.Ordinal));
+                if (row.Text.Length > 0) {
+                    yield return row.Fields.Count < _needed ? Broken(row) : Convert(row);
                 }
-
-                yield return fields is null ? Broken(key, line, "The quotation marks don't match up.")
-                    : fields.Count != _columns.Count ? Broken(key, line, $"Expected {_columns.Count} fields but found {fields.Count}.")
-                    : Convert(key, line, fields);
             }
         }
 
         public void Dispose() => _lines.Dispose();
 
-        private static SourceRecord Broken(string key, string line, string problem) => new() { Key = key, Problem = problem, Raw = line };
+        /// <summary>Rows are numbered from the first one after the headings, by the line they begin on.</summary>
+        private static string Key(CsvRow row) => $"R{row.Line - 2}";
 
         private static int? Integer(string text) =>
-            int.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int value) ? value : null;
+            int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value) ? value : null;
 
         private static double? Real(string text) =>
             double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ? value : null;
@@ -93,50 +94,134 @@ internal sealed class WigleCsvImporter : ICaptureImporter {
             }
         }
 
-        private SourceRecord Convert(string key, string line, List<string> fields) {
-            string Get(string column) => _positions.TryGetValue(column, out int position) ? fields[position] : string.Empty;
+        /// <summary>Whether fields begin with the address of a device or the numbers of a cell.</summary>
+        private bool IsRow(List<string> fields) {
+            string address = fields[_at.Address].Trim();
+            return MacAddress.TryParse(address, out MacAddress _)
+                || (address.Contains('_', StringComparison.Ordinal) && address.All(c => char.IsAsciiDigit(c) || c == '_'));
+        }
+
+        private SourceRecord Broken(CsvRow row) => new() {
+            Key = Key(row),
+            Problem = $"Expected {_columns.Count} fields but found {row.Fields.Count}.",
+            Raw = row.Text,
+            Fields = [.. row.Fields.Zip(_columns, (value, name) => new SourceField(name, value))],
+        };
+
+        /// <summary>Many rows in a row have the same time.</summary>
+        private SourceTime Time(string text) {
+            if (text != _last.Text) {
+                // The format's times are UTC. A program that departs from it and states an offset is taken at its word.
+                _last = (text, SourceTime.FromIso(text, TimeZoneInfo.Utc));
+            }
+
+            return _last.Time;
+        }
+
+        private SourceRecord Convert(CsvRow row) {
+            List<string> fields = row.Fields;
+            string Get(int position) => position >= 0 && position < fields.Count ? fields[position] : string.Empty;
 
             // The oldest files have no Type column, because WiGLE then recorded nothing but Wi-Fi.
-            string type = _positions.ContainsKey("Type") ? Get("Type").ToUpperInvariant() : "WIFI";
-            string address = Get("MAC");
-            (int? frequency, int? channel) = WigleRadio.Tuning(type, Integer(Get("Frequency")), Integer(Get("Channel")));
+            string type = _at.Type >= 0 ? Get(_at.Type).Trim().ToUpperInvariant() : "WIFI";
+            string address = Get(_at.Address);
+            WifiTuning tuning = WigleRadio.Tuning(type, Integer(Get(_at.Frequency)), Integer(Get(_at.Channel)));
 
             // Wardrive Go also lists clients, which have no security to report. If it knows the brand, it writes that in
             // place of a network name. Leaving out the name also keeps the device from counting as a hidden network.
-            bool isLabel = _isWardriveGo && WigleRadio.IsWifi(type) && Get("AuthMode").Length == 0 && WardriveGoLabels.Contains(Get("SSID"));
-            List<SourceField> named = [];
-            for (int i = 0; i < _columns.Count; i++) {
-                if (isLabel && _columns[i].Equals("SSID", StringComparison.OrdinalIgnoreCase)) {
-                    named.Add(new SourceField("notable_maker", fields[i]));
-                } else if (!Measurements.Contains(_columns[i])) {
-                    named.Add(new SourceField(_columns[i], fields[i]));
+            bool isLabel = _isWardriveGo && WigleRadio.IsWifi(type) && Get(_at.Security).Length == 0 && WardriveGoLabels.Contains(Get(_at.Name));
+            List<SourceField> named = new(_at.Others.Length + 3);
+            foreach (int i in _at.Others) {
+                if (i < fields.Count) {
+                    named.Add(new SourceField(isLabel && i == _at.Name ? "notable_maker" : _columns[i], fields[i]));
                 }
             }
 
-            if (!WigleRadio.IsWifi(type)) {
-                named.Add(new SourceField("Frequency", Get("Frequency")));
-                named.Add(new SourceField("Channel", Get("Channel")));
+            // What the file has in these columns, where it isn't what the record's own properties say.
+            if (tuning.Megahertz is null) {
+                named.Add(new SourceField("Frequency", Get(_at.Frequency)));
+            }
+
+            if (tuning.Channel is null || tuning.IsDerived) {
+                named.Add(new SourceField("Channel", Get(_at.Channel)));
             }
 
             if (WigleRadio.IsCellular(type)) {
                 named.Add(new SourceField("MAC", address));
             }
 
-            // The format's times are UTC. A program that departs from it and states an offset is taken at its word.
+            SourceTime time = Time(Get(_at.FirstSeen));
             return new SourceRecord {
-                Key = key,
+                Key = Key(row),
                 RadioType = type,
                 Identifier = WigleRadio.Identifier(type, address),
-                Latitude = Real(Get("CurrentLatitude")),
-                Longitude = Real(Get("CurrentLongitude")),
-                AltitudeMeters = Real(Get("AltitudeMeters")),
-                AccuracyMeters = Real(Get("AccuracyMeters")),
-                Signal = Integer(Get("RSSI")),
-                FrequencyMhz = frequency,
-                Channel = channel,
+                ObservedAt = time.At,
+                WrittenTime = time.Written,
+                TimeIssue = time.Issue,
+                LacksOffset = time.Wall is not null,
+                Latitude = Real(Get(_at.Latitude)),
+                Longitude = Real(Get(_at.Longitude)),
+                AltitudeMeters = Real(Get(_at.Altitude)),
+                AccuracyMeters = Real(Get(_at.Accuracy)),
+                Signal = Integer(Get(_at.Signal)),
+                FrequencyMhz = tuning.Megahertz,
+                Channel = tuning.Channel,
+                IsChannelDerived = tuning.IsDerived,
                 Fields = named,
-                Raw = line,
-            }.At(SourceTime.FromIso(Get("FirstSeen"), TimeZoneInfo.Utc));
+                Raw = row.Text,
+            };
+        }
+
+        /// <summary>Where the columns are, looked up once for the whole file. -1 stands for one that the file lacks.</summary>
+        private sealed class Positions {
+            public Positions(List<string> names, Dictionary<string, int> columns) {
+                HashSet<string> measurements = new(StringComparer.OrdinalIgnoreCase);
+                int Measurement(string column) {
+                    measurements.Add(column);
+                    return columns.GetValueOrDefault(column, -1);
+                }
+
+                Address = Measurement("MAC");
+                FirstSeen = Measurement("FirstSeen");
+                Channel = Measurement("Channel");
+                Frequency = Measurement("Frequency");
+                Signal = Measurement("RSSI");
+                Latitude = Measurement("CurrentLatitude");
+                Longitude = Measurement("CurrentLongitude");
+                Altitude = Measurement("AltitudeMeters");
+                Accuracy = Measurement("AccuracyMeters");
+                Type = Measurement("Type");
+                Name = columns.GetValueOrDefault("SSID", -1);
+                Security = columns.GetValueOrDefault("AuthMode", -1);
+                Others = [.. names.Index().Where(n => !measurements.Contains(n.Item)).Select(n => n.Index)];
+            }
+
+            public int Address { get; }
+
+            public int FirstSeen { get; }
+
+            public int Channel { get; }
+
+            public int Frequency { get; }
+
+            public int Signal { get; }
+
+            public int Latitude { get; }
+
+            public int Longitude { get; }
+
+            public int Altitude { get; }
+
+            public int Accuracy { get; }
+
+            public int Type { get; }
+
+            public int Name { get; }
+
+            public int Security { get; }
+
+            /// <summary>The columns that don't become measurements. They are passed on as named fields.</summary>
+            public int[] Others { get; }
         }
     }
 }

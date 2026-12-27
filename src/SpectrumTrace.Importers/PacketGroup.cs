@@ -3,10 +3,10 @@ using SpectrumTrace.Domain.Values;
 
 namespace SpectrumTrace.Importers;
 
-/// <summary>One packet with a position, reduced to what an observation needs.</summary>
+/// <summary>One packet, reduced to what an observation needs.</summary>
 internal readonly record struct Packet(
-    long RowId, Instant At, string Phy, string Address, string DataSource, double Latitude, double Longitude,
-    double? Altitude, int? Signal, int? FrequencyMhz, int? Channel, PositionSubject PositionOf);
+    long RowId, SourceTime Time, string Phy, string Address, string DataSource, double? Latitude, double? Longitude,
+    double? Altitude, int? Signal, int? FrequencyMhz, int? Channel, PositionSubject PositionOf, IReadOnlyList<SourceField> Fields);
 
 /// <summary>
 /// Consecutive packets of one device from one receiver that become a single observation: the first packet's time,
@@ -26,8 +26,10 @@ internal sealed class PacketGroup(Packet first) {
     public long FirstRowId => first.RowId;
 
     public bool Accepts(Packet packet) =>
-        Math.Abs(packet.At.UnixMilliseconds - first.At.UnixMilliseconds) <= MaximumSpanMilliseconds
-        && Math.Abs(packet.Longitude - first.Longitude) < 180; // Positions on both sides of the date line have no useful mean.
+        packet.Time.At is { } time && first.Time.At is { } start
+        && Math.Abs(time.UnixMilliseconds - start.UnixMilliseconds) <= MaximumSpanMilliseconds
+        && packet.Latitude is null == first.Latitude is null
+        && !(Math.Abs(packet.Longitude - first.Longitude ?? 0) >= 180); // Positions on both sides of the date line have no useful mean.
 
     public void Add(Packet packet) => _packets.Add(packet);
 
@@ -46,8 +48,7 @@ internal sealed class PacketGroup(Packet first) {
             RadioType = first.Phy,
             Identifier = first.Address,
             Session = first.DataSource,
-            ObservedAt = first.At,
-            WindowEnd = _packets.Max(p => p.At),
+            WindowEnd = _packets.Max(p => p.Time.At),
             Latitude = _packets.Average(p => p.Latitude),
             Longitude = _packets.Average(p => p.Longitude),
             AltitudeMeters = altitudes.Length == 0 ? null : altitudes.Average(),
@@ -55,8 +56,10 @@ internal sealed class PacketGroup(Packet first) {
             SignalMean = signals.Count == 0 ? null : Dbm.MeanDbm(signals),
             FrequencyMhz = first.FrequencyMhz,
             Channel = first.Channel,
+            IsChannelDerived = first.Channel is not null,
             PositionOf = first.PositionOf,
             PacketCount = _packets.Count,
-        };
+            Fields = [.. _packets.SelectMany(p => p.Fields).Distinct()],
+        }.At(first.Time);
     }
 }

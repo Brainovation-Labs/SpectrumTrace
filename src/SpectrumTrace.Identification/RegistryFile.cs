@@ -24,7 +24,8 @@ public static partial class RegistryFile {
                 return ReadCompanies(lines);
             }
 
-            if (CsvText.Split(line) is { } header && header.Contains("Assignment") && header.Contains("Organization Name")) {
+            List<string> header = CsvText.Split(line, out _);
+            if (header.Contains("Assignment") && header.Contains("Organization Name")) {
                 return ReadBlocks(lines, header);
             }
 
@@ -45,9 +46,10 @@ public static partial class RegistryFile {
 
         (RegistryKind Kind, int Digits)? block = null;
         Dictionary<string, string> entries = [];
-        while (lines.Next() is { } line) {
-            // Addresses, which aren't used here, may span lines.
-            if (lines.Split(line).Fields is not { } fields || fields.Count != header.Count) {
+
+        // Addresses, which aren't used here, may span lines.
+        while (lines.NextRow(header.Count, f => Blocks.ContainsKey(f[registry])) is { Fields: var fields }) {
+            if (fields.Count != header.Count) {
                 continue;
             }
 

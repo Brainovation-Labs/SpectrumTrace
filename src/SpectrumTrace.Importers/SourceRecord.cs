@@ -60,6 +60,12 @@ public sealed record SourceRecord {
     /// <summary>The time as the file has it.</summary>
     public string? WrittenTime { get; init; }
 
+    /// <summary>
+    /// Whether the time was written without its offset from UTC, so that somebody has to know where the clock was: the
+    /// format, or else <see cref="ImportOptions.TimeZone"/>.
+    /// </summary>
+    public bool LacksOffset { get; init; }
+
     /// <summary>Set when a change of the clocks made a local time doubtful.</summary>
     public ClockShift? ClockShift { get; init; }
 
@@ -84,6 +90,9 @@ public sealed record SourceRecord {
 
     public int? Channel { get; init; }
 
+    /// <summary>Whether the file has only the frequency, and the channel was worked out from it.</summary>
+    public bool IsChannelDerived { get; init; }
+
     public ObservationKind Kind { get; init; } = ObservationKind.RawEncounter;
 
     public int? PacketCount { get; init; }
@@ -91,9 +100,15 @@ public sealed record SourceRecord {
     /// <summary>Groups records that one receiver captured in one go.</summary>
     public string Session { get; init; } = "file";
 
+    /// <summary>Which of several ways of writing the format the record uses, where a format has them.</summary>
+    public string? Layout { get; init; }
+
     public IReadOnlyList<SourceField> Fields { get; init; } = [];
 
-    /// <summary>Set when the parser could not make sense of the record.</summary>
+    /// <summary>
+    /// Set when the parser could not make sense of the record. Without an <see cref="Identifier"/>, it could not even
+    /// tell the parts of the record from each other.
+    /// </summary>
     public string? Problem { get; init; }
 
     /// <summary>The original text, when the source is a text file.</summary>

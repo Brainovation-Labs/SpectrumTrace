@@ -7,7 +7,7 @@ SpectrumTrace is a set of .NET libraries for working with wireless surveys ("war
 
 It has no user interface, keeps no database and makes no network requests, so any .NET 10 program can use it: a desktop app, a web service or a script.
 
-**Status:** version 0.1.0, an early version. Its public interface can still change.
+**Status:** version 0.2.0, an early version. Its public interface can still change.
 
 ## Contents
 
@@ -292,11 +292,11 @@ A pack can also state its `license` and `source`. A category has a `code`, a `na
 | Format | Code | Records | Support |
 |---|---|---|---|
 | WiGLE CSV | `wigle_csv` | One per sighting | Tested |
-| WiGLE app, database backup | `wigle_sqlite` | One per sighting | Tested |
+| WiGLE app, database backup | `wigle_sqlite` | One per sighting, a summary per network without a sighting, then the phone's route | Tested |
 | Wardrive Go CSV | `wardrive_go_csv` | One per sighting | Tested |
-| Wardrive Go, database from a backup | `wardrive_go_sqlite` | One per logged sighting, then a summary per device | Tested |
+| Wardrive Go, database from a backup | `wardrive_go_sqlite` | One per logged sighting, a summary per device, then a summary per cell tower | Tested |
 | Wardrive Go, aircraft (JSON) | `wardrive_go_aircraft` | A summary per aircraft | Tested |
-| Kismet database (`.kismet`) | `kismet_db` | One per packet that has a position, then a summary per device | Tested |
+| Kismet database (`.kismet`) | `kismet_db` | One per packet that names its sender, then a summary per device | Tested |
 | Kismet XML (`.netxml`, `.xml`) | `kismet_netxml` | A summary per network and per client | Tested, positions only with simulated ones |
 | Kismet CSV (`.kismet.csv`, `.csv`) | `kismet_csv` | A summary per network | Tested, positions only with simulated ones |
 | airodump-ng log (`.log.csv`) | `airodump_log` | One per reading | Tested, except positions |
@@ -347,7 +347,9 @@ foreach ((string note, long count) in reader.Notes) {
 - **Records come one at a time,** so the file is never loaded as a whole. The one exception is the small aircraft list. Call `Read` once per reader, and open the file again for another pass.
 - **The order is always the same** for the same file and options, and so is each record's `Key`. An interrupted import can therefore continue where it stopped.
 - **A bad line doesn't end the import.** It becomes a record with a `Problem` and, for text files, its original text in `Raw`. airodump-ng's CSV files can contain network passwords; those are never read, and `Raw` leaves them out.
-- **`Notes` count what didn't become a record,** such as packets without a position. They are complete once `Read` has ended.
+- **`Notes` count what didn't become a record,** such as frames without a sender, and what is worth knowing about those that did. They are complete once `Read` has ended.
+- **`Details`** says what the file tells about itself, such as `format_version` or `kismet_version`. For databases and CSV files it is there from the start, for the others once `Read` has ended.
+- **`ReadDevices`** gives only the summaries of a Kismet database, for programs that want the names of the devices before their packets. It can be called before `Read`. For other formats it gives nothing.
 - **`PrivacyZones`** lists the zones that are switched on in a Wardrive Go backup. The records aren't filtered by them: the backup contains sightings in those zones, and it is up to your program to leave them out.
 - **`DescribeSession`** says what the file knows about a record's `Session`, such as the phone or the receiver.
 
@@ -359,14 +361,15 @@ foreach ((string note, long count) in reader.Notes) {
 | `RadioType` | The **file's own word** for the radio, such as `WIFI`, `BLE` or `IEEE802.11/Wi-Fi AP` |
 | `Identifier` | The device's address. For cell towers, `mcc-mnc-area-cell`. `RadioType.TryIdentify` checks it: see [Radio types](#radio-types-and-attributes). |
 | `ObservedAt`, `WindowEnd` | When, in UTC. `WindowEnd` is set for records that cover a stretch of time. |
-| `WrittenTime`, `TimeIssue`, `ClockShift` | The time as the file has it, why there is no `ObservedAt`, and whether a change of the clocks made a local time doubtful. A phone that didn't know the time yet writes 1970; such records get no `ObservedAt`. The readers of Wardrive Go's and Kismet's databases don't set these properties. |
+| `WrittenTime`, `TimeIssue`, `ClockShift` | The time as the file has it, why there is no `ObservedAt`, and whether a change of the clocks made a local time doubtful. A phone that didn't know the time yet writes 1970; such records get no `ObservedAt`. `LacksOffset` is true if the time was written without its offset from UTC. The format then says where the clock was, or else `ImportOptions.TimeZone`. The readers of Wardrive Go's and Kismet's databases don't set these properties. |
 | `Latitude`, `Longitude`, `AltitudeMeters`, `AccuracyMeters` | Where, in degrees and meters |
 | `PositionOf` | Whose position it is: the `Receiver`'s, the `Transmitter`'s own, or `Unknown` if the file doesn't say |
 | `Signal`, `SignalMean` | Signal strength in dBm |
-| `FrequencyMhz`, `Channel` | For Wi-Fi, and for whatever Kismet gives a frequency. Channels are counted as the radio type counts them. |
+| `FrequencyMhz`, `Channel` | For Wi-Fi, and for whatever Kismet gives a frequency. Channels are counted as the radio type counts them. `IsChannelDerived` is true if the file gives only the frequency, and the channel was worked out from it. |
 | `Kind` | `RawEncounter` (one sighting), `Windowed` (several packets combined), `SourceSummary` (the file's own summary of a device) or `TrackPoint` (where the receiver was; no device) |
 | `PacketCount` | How many packets or sightings are behind it, if known |
 | `Session` | Groups what one receiver captured in one go |
+| `Layout` | For KML, which of the [layouts](#kml-and-kmz) the placemark has: `wigle_app_export`, `wigle_net_download`, `wigle_site_survey` or `generic` |
 | `Fields` | Everything else, under the names the file uses |
 | `Problem`, `Raw` | See above |
 
@@ -374,10 +377,19 @@ foreach ((string note, long count) in reader.Notes) {
 
 **Don't count summaries as sightings.** For devices that also have sightings of their own, a summary repeats them.
 
+### WiGLE and Wardrive Go
+
+- A CSV file needs only the columns `MAC` and `FirstSeen`; the others can be missing or in any order. A row with too few or too many cells gets a `Problem`, and its cells are in `Fields` as far as they can be told apart.
+- **A name can contain a line break,** which spreads its row over several lines. The lines are put together again if that gives a complete row. `Raw` has the row as it was written.
+- **The route** in WiGLE's database consists of `TrackPoint` records, with one `Session` per run.
+- In Wardrive Go's database, `written_name` has the name as the app stored it wherever `Fields` gives it differently.
+
 ### Kismet databases
 
 - **Summaries say more than packets.** The summary of a device has its names and details as fields. Kismet makes up a hardware address for aircraft, sensors, cell towers and drones; the summary has the real identifier in `Identifier` instead, if the file knows it. The packets of the same device still have the made-up address.
 - **Aircraft and drones:** once Kismet knew their position, some versions stored that one, and before that the receiver's. The file doesn't say which it is, so `PositionOf` is `Unknown`.
+- **Packets without a position** become records without one, and `packets_without_position` counts them. Kismet writes the position 0, 0 when it had none.
+- A Wi-Fi packet is credited to the transmitter in its header, as in [packet captures](#packet-captures).
 - **Messages without a packet,** which Kismet keeps in a table of its own, aren't read. `messages_not_read` counts them. The devices that sent them still have a summary.
 - The details of aircraft, cell towers, IEEE 802.15.4 devices, sensors and drones were taken from Kismet's source code and tested with made-up data only.
 

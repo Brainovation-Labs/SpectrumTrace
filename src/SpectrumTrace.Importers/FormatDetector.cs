@@ -49,7 +49,7 @@ internal sealed partial class FormatDetector : IFormatDetector {
     private static string? DetectDatabase(string path) {
         try {
             using CaptureDatabase database = new(path);
-            return database.HasTables("packets", "devices", "datasources") ? "kismet_db"
+            return database.HasTables("packets", "devices") && (database.HasTables("KISMET") || database.HasTables("datasources")) ? "kismet_db"
                 : database.HasTables("network", "location") ? "wigle_sqlite"
                 : database.HasTables("observations", "wigle_location") ? "wardrive_go_sqlite"
                 : null;

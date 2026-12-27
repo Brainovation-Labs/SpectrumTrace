@@ -27,6 +27,11 @@ public sealed class TrackTests : IDisposable {
         (string format, List<SourceRecord> records, IReadOnlyDictionary<string, long> notes) = TestFolder.Read(file);
 
         Assert.Equal("gpx", format);
+        using (ICaptureReader reader = CaptureFormats.Find("gpx")!.Importer.Open(file, new ImportOptions())) {
+            Assert.All(reader.Read(), Assert.NotNull);
+            Assert.Equal(("Made up", "1.1", "2"), (reader.Details["creator"], reader.Details["version"], reader.Details["segments"]));
+        }
+
         Assert.Equal(["T1", "T2", "T3", "T4"], records.Select(r => r.Key));
         Assert.Equal(["segment 1", "segment 1", "segment 2", "segment 2"], records.Select(r => r.Session));
         Assert.All(records, r => Assert.Equal(ObservationKind.TrackPoint, r.Kind));

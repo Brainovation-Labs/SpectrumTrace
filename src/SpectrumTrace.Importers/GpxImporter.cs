@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Xml.Linq;
 using SpectrumTrace.Domain.Observations;
 
@@ -18,7 +19,9 @@ internal sealed class GpxImporter : ICaptureImporter {
 
         public IReadOnlyDictionary<string, long> Notes => _notes;
 
-        /// <summary>The program that wrote the file. Known once the first record has been read.</summary>
+        /// <summary>The program that wrote the file is known once the first record has been read, the number of segments at the end.</summary>
+        public IReadOnlyDictionary<string, string> Details => _details;
+
         public IReadOnlyDictionary<string, string> DescribeSession(string session) => _details;
 
         public IEnumerable<SourceRecord> Read() => ReadPoints().Guarded();
@@ -70,6 +73,7 @@ internal sealed class GpxImporter : ICaptureImporter {
                 }
             }
 
+            _details["segments"] = segment.ToString(CultureInfo.InvariantCulture);
             _notes.Set("unreadable_characters", xml.Replaced);
         }
     }
