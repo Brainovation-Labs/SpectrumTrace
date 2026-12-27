@@ -10,6 +10,8 @@ namespace SpectrumTrace.Identification;
 /// </summary>
 /// <remarks>It never changes once it exists, so several threads can share one.</remarks>
 public sealed class DeviceIdentifier {
+    private readonly RadioCatalog _catalog;
+
     private readonly Dictionary<RadioTypeCode, Dictionary<string, AttributeDefinition>> _attributes;
 
     /// <summary>What each rule says about a device. The position is the rule's id.</summary>
@@ -26,6 +28,7 @@ public sealed class DeviceIdentifier {
     /// <exception cref="ArgumentException">A rule doesn't fit the catalog.</exception>
     public DeviceIdentifier(RadioCatalog catalog, IEnumerable<RulePack> packs, IEnumerable<Registry> registries) {
         ArgumentNullException.ThrowIfNull(catalog);
+        _catalog = catalog;
         _attributes = catalog.Types.ToDictionary(t => t.Code, t => catalog.EffectiveAttributes(t.Code).ToDictionary(a => a.Key));
         RulePack[] ordered = [.. packs];
         Dictionary<string, RuleCategory> categories =
@@ -55,12 +58,14 @@ public sealed class DeviceIdentifier {
     /// <exception cref="ArgumentException">The catalog doesn't have this radio type, or the type not this attribute.</exception>
     public IReadOnlyList<DeviceMatch> Identify(string radioType, string? address, IEnumerable<KeyValuePair<string, string>>? values = null) {
         if (RadioTypeCode.TryParse(radioType) is not { } type
-            || !_attributes.TryGetValue(type, out Dictionary<string, AttributeDefinition>? attributes)) {
+            || _catalog.Find(type) is not { } radio) {
             throw new ArgumentException($"There is no radio type '{radioType}'.", nameof(radioType));
         }
 
+        Dictionary<string, AttributeDefinition> attributes = _attributes[type];
+
         // A placeholder such as 00:00:00:00:00:00 must not count as an address: its block has a registered owner.
-        string identifier = DeviceIdentity.TryResolve(type, address, out DeviceIdentity? identity) && identity is not null
+        string identifier = radio.TryIdentify(address, out DeviceIdentity? identity) && identity is not null
             ? identity.Identifier
             : string.Empty;
         DeviceFacts facts = new(0, type, identifier, (values ?? []).ToLookup(v => v.Key, v => AttributeValue.Normalize(Find(v.Key), v.Value)));

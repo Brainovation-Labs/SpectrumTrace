@@ -12,6 +12,9 @@ public enum PositionSubject {
 
     /// <summary>Where the device itself was, either because it said so or because somebody worked it out.</summary>
     Transmitter,
+
+    /// <summary>One or the other: the file doesn't say, and the program that wrote it did both.</summary>
+    Unknown,
 }
 
 /// <summary>Why a record has no usable time.</summary>

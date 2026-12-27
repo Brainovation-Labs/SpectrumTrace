@@ -125,6 +125,63 @@ public sealed class MonitorTests : IDisposable {
         Assert.Equal(new Dictionary<string, long> { ["access_points_among_clients"] = 1, ["probe_networks"] = 1 }, notes);
     }
 
+    [Fact]
+    public void What_only_Kismet_itself_writes_into_its_csv_files_is_understood() {
+        string line = KismetCsv.Replace("Smith; Jones", @"Caf\303\251\073 \134101", StringComparison.Ordinal);
+        string kismet = line.Replace("0;0;0.0.0.0;", "0;None;0.0.0.0;", StringComparison.Ordinal);
+        string hidden = kismet.Replace(@"Caf\303\251\073 \134101", "<no ssid>", StringComparison.Ordinal);
+
+        SourceRecord airodump = Assert.Single(TestFolder.Read(_folder.Text(line), Denver).Records);
+        SourceRecord record = Assert.Single(TestFolder.Read(_folder.Text(kismet), Denver).Records);
+
+        Assert.Contains(new SourceField("name", @"Caf\303\251\073 \134101"), airodump.Fields);
+        Assert.Contains(new SourceField("name", @"Café; \101"), record.Fields);
+        Assert.Equal(1600.5, airodump.AltitudeMeters);
+        Assert.Equal(485, record.AltitudeMeters!.Value, 9); // Kismet multiplied the meters by 3.3.
+        Assert.Contains(new SourceField("name", string.Empty), Assert.Single(TestFolder.Read(_folder.Text(hidden), Denver).Records).Fields);
+    }
+
+    [Fact]
+    public void What_only_Kismet_itself_writes_into_its_xml_files_is_understood() {
+        string file = KismetXml.Replace("made-up-1.0", "2013.03.1", StringComparison.Ordinal)
+            .Replace("Café", @"Caf\303\251 \101", StringComparison.Ordinal)
+            .Replace("<max_signal_dbm>-61<", "<max_signal_dbm>-256<", StringComparison.Ordinal);
+
+        SourceRecord record = TestFolder.Read(_folder.Text(file), Denver).Records[0];
+
+        Assert.Contains(new SourceField("name", @"Café \101"), record.Fields);
+        Assert.Null(record.Signal);
+        Assert.Equal((12.5, 1600.5), (record.Latitude, record.AltitudeMeters));
+    }
+
+    [Fact]
+    public void The_xml_layout_from_before_2009_is_read() {
+        const string file = """
+            <?xml version="1.0" encoding="ISO-8859-1"?>
+            <!DOCTYPE detection-run SYSTEM "http://example.invalid/kismet.dtd">
+            <detection-run kismet-version="old-2009.05.R1" start-time="Sun Feb  1 19:40:00 2026" end-time="Sun Feb  1 19:41:00 2026">
+              <wireless-network number="1" type="infrastructure" wep="true" cloaked="false" first-time="Sun Feb  1 19:40:00 2026" last-time="Sun Feb  1 19:41:00 2026">
+                <SSID>Caf\303\251 \134101</SSID><BSSID>02:00:00:00:00:0A</BSSID><channel>6</channel>
+                <encryption>WPA</encryption><encryption>PSK</encryption><packets><total>9</total></packets>
+                <gps-info unit="english"><min-lat>12.5</min-lat><max-lat>12.75</max-lat></gps-info>
+                <wireless-client number="1" first-time="Sun Feb  1 19:40:00 2026"><client-mac>02:00:00:00:00:0B</client-mac>
+                  <client-gps-info unit="english"><client-min-lat>12.5</client-min-lat><client-max-lat>12.5</client-max-lat></client-gps-info></wireless-client>
+              </wireless-network>
+              <wireless-network number="2" type="infrastructure"><BSSID>02:00:00:00:00:0C</BSSID>
+                <gps-info unit="english"><min-lat>90.000000</min-lat><max-lat>-90.000000</max-lat></gps-info>
+              </wireless-network>
+            </detection-run>
+            """;
+
+        (_, List<SourceRecord> records, IReadOnlyDictionary<string, long> notes) = TestFolder.Read(_folder.Text(file), Denver);
+
+        Assert.Equal(["N1", "N1C1", "N2"], records.Select(r => r.Key));
+        Assert.Equal((Start, 6, 9, null), (records[0].ObservedAt, records[0].Channel, records[0].PacketCount, records[0].Latitude));
+        Assert.Contains(new SourceField("name", @"Café \101"), records[0].Fields);
+        Assert.Equal(["WPA", "PSK"], records[0].Fields.Where(f => f.Name == "encryption").Select(f => f.Value));
+        Assert.Equal(2, notes["devices_with_area_only"]);
+    }
+
     [Theory]
     [InlineData("s-01.log.csv", Log)]
     [InlineData("s-01.csv", Summary)]

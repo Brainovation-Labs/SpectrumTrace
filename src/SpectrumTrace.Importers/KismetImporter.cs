@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using SpectrumTrace.Domain.Catalog;
 using SpectrumTrace.Domain.Observations;
 using SpectrumTrace.Domain.Values;
 
@@ -23,6 +24,7 @@ internal sealed class KismetImporter : ICaptureImporter {
 
         private readonly Dictionary<string, long> _notes = [];
         private readonly HashSet<(string Phy, string Address)> _located = [];
+        private readonly bool _separatesPositions = database.HasColumn("devices", "reported_avg_lat");
 
         public IReadOnlyDictionary<string, long> Notes => _notes;
 
@@ -42,8 +44,20 @@ internal sealed class KismetImporter : ICaptureImporter {
 
         private static int? NonZero(double? value) => value is null or 0 ? null : (int)Math.Round(value.Value);
 
+        private static int? ChannelOf(string radio, int? megahertz) =>
+            megahertz is { } value ? BuiltInCatalog.Catalog.FromSource(radio).ChannelAt(value) : null;
+
         /// <summary>Kismet measures in kilohertz.</summary>
         private static int? Megahertz(double? kilohertz) => NonZero(kilohertz / 1000);
+
+        /// <summary>
+        /// Versions from 2022 to 2025 stored the position that an aircraft or a drone reports as if the receiver had been
+        /// there, but only once they knew it. Later ones have columns of their own for it.
+        /// </summary>
+        private PositionSubject PositionOf(string phy) =>
+            !_separatesPositions && BuiltInCatalog.Catalog.FromSource(phy) is AircraftRadio or DroneRadio
+                ? PositionSubject.Unknown
+                : PositionSubject.Receiver;
 
         private IEnumerable<SourceRecord> ReadPackets() {
             Dictionary<(string Phy, string Address, string DataSource), PacketGroup> open = [];
@@ -78,6 +92,10 @@ internal sealed class KismetImporter : ICaptureImporter {
 
             _notes["packets_without_position"] =
                 database.Scalar("SELECT count(*) FROM packets WHERE error = 0 AND lat = 0 AND lon = 0");
+            if (database.HasTables("data") && database.Scalar("SELECT count(*) FROM data") is > 0 and long messages) {
+                _notes["messages_not_read"] = messages;
+            }
+
             _notes["damaged_packets"] = database.Scalar("SELECT count(*) FROM packets WHERE error <> 0");
         }
 
@@ -92,7 +110,8 @@ internal sealed class KismetImporter : ICaptureImporter {
             AltitudeMeters = packet.Altitude,
             Signal = packet.Signal,
             FrequencyMhz = packet.FrequencyMhz,
-            Channel = packet.FrequencyMhz is { } megahertz ? WifiChannel.FromFrequency(megahertz) : null,
+            Channel = packet.Channel,
+            PositionOf = packet.PositionOf,
         };
 
         private IEnumerable<Packet> ReadLocatedPackets() {
@@ -103,9 +122,12 @@ internal sealed class KismetImporter : ICaptureImporter {
                 ORDER BY rowid
                 """;
             foreach (SqliteDataReader row in database.Query(sql)) {
+                string phy = row.Text(3);
+                int? megahertz = Megahertz(row.Real(10));
                 yield return new Packet(
-                    row.GetInt64(0), new Instant((row.Integer(1) * 1000) + (row.Integer(2) / 1000)), row.Text(3), row.Text(4),
-                    row.Text(5), row.GetDouble(6), row.GetDouble(7), row.Real(8), NonZero(row.Real(9)), Megahertz(row.Real(10)));
+                    row.GetInt64(0), new Instant((row.Integer(1) * 1000) + (row.Integer(2) / 1000)), phy, row.Text(4),
+                    row.Text(5), row.GetDouble(6), row.GetDouble(7), row.Real(8), NonZero(row.Real(9)), megahertz,
+                    ChannelOf(phy, megahertz), PositionOf(phy));
             }
         }
 
@@ -119,7 +141,7 @@ internal sealed class KismetImporter : ICaptureImporter {
                 string phy = row.Text(3);
                 string address = row.Text(4);
                 string type = row.Text(5);
-                DeviceDetails details = ReadDetails(row.Text(9));
+                DeviceDetails details = ReadDetails(row.Text(9), address);
                 List<SourceField> fields = [new("type", type), .. details.Fields.Where(f => f.Name != "name" || f.Value != address)];
                 if (phy is not (Wifi or Bluetooth)) {
                     fields.Add(new SourceField("phy", phy));
@@ -131,8 +153,9 @@ internal sealed class KismetImporter : ICaptureImporter {
                 yield return new SourceRecord {
                     Key = $"D{row.GetInt64(0)}",
                     Kind = ObservationKind.SourceSummary,
-                    RadioType = $"{phy}/{type}",
-                    Identifier = address,
+                    RadioType = $"{phy}/{details.Technology ?? type}",
+                    Identifier = details.Identifier,
+                    PositionOf = PositionOf(phy),
                     Session = DeviceListSession,
                     ObservedAt = new Instant(row.Integer(1) * 1000),
                     WindowEnd = new Instant(row.Integer(2) * 1000),
@@ -140,25 +163,26 @@ internal sealed class KismetImporter : ICaptureImporter {
                     Longitude = useAverage ? row.Real(8) : null,
                     Signal = NonZero(row.Real(6)),
                     FrequencyMhz = details.FrequencyMhz,
-                    Channel = details.FrequencyMhz is { } megahertz ? WifiChannel.FromFrequency(megahertz) : null,
+                    Channel = ChannelOf($"{phy}/{type}", details.FrequencyMhz),
                     PacketCount = details.PacketCount,
                     Fields = fields,
                 };
             }
         }
 
-        private DeviceDetails ReadDetails(string json) {
+        private DeviceDetails ReadDetails(string json, string address) {
             try {
                 using JsonDocument document = JsonDocument.Parse(json);
-                return DeviceDetails.From(document.RootElement);
+                return DeviceDetails.From(document.RootElement, address);
             } catch (JsonException) {
                 _notes["unreadable_device_details"] = _notes.GetValueOrDefault("unreadable_device_details") + 1;
-                return new DeviceDetails([], null, null);
+                return new DeviceDetails(address, null, [], null, null);
             }
         }
 
-        private sealed record DeviceDetails(IReadOnlyList<SourceField> Fields, int? FrequencyMhz, int? PacketCount) {
-            public static DeviceDetails From(JsonElement device) {
+        private sealed record DeviceDetails(
+            string? Identifier, string? Technology, IReadOnlyList<SourceField> Fields, int? FrequencyMhz, int? PacketCount) {
+            public static DeviceDetails From(JsonElement device, string address) {
                 List<SourceField> fields = [];
                 AddText(fields, "name", device, "kismet.device.base.name");
                 AddText(fields, "manuf", device, "kismet.device.base.manuf");
@@ -187,7 +211,10 @@ internal sealed class KismetImporter : ICaptureImporter {
                     }
                 }
 
+                (string? identifier, string? technology) = KismetRadioDetails.Read(device, fields, address);
                 return new DeviceDetails(
+                    identifier,
+                    technology,
                     fields,
                     Megahertz(Number(device, "kismet.device.base.frequency")),
                     NonZero(Number(device, "kismet.device.base.packets.total")));

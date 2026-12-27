@@ -14,6 +14,26 @@ SpectrumTrace contains **none of its code and none of its curated lists**. The r
 
 The app itself is a different matter: `SpectrumTrace.Importers` reads the files it writes, including its verdict on a device ("Ring", "Ring home camera"). These verdicts are data in the user's own backup. The rules and the importer therefore know the brand names that the app uses there. The rules of December 2026 were written without opening that repository. The verdicts in two real backups served to see which brand names occur and to count how often finished rules agree. They were **not** used to collect the addresses that the app reacts to, which would have rebuilt its list through the back door.
 
+## Kismet (facts only)
+
+The readers understand files that **Kismet** writes, and some radio types use the names that Kismet gives to radios. Its source code was read to learn these facts: names of fields, what they mean, their units, and how text is written.
+
+- Project: <https://github.com/kismetwireless/kismet>
+- License: GPL-2.0
+
+SpectrumTrace contains **none of its code**. The readers and the radio types were written for this project. Please keep it that way: copying code from there would bring the GPL's terms with it. To check the readers, two old versions of Kismet were built and run apart from this project, and the files they wrote were compared with what the readers returned. Neither the programs nor the files are part of it.
+
+| Fact | File | Version |
+|---|---|---|
+| CSV and XML files: altitude, names, missing positions | `packetracker.cc`, `packet.cc`, `gpsd.cc` | `kismet-old-2009-05-R1` |
+| XML files: signal, position, times, names | `dumpfile_netxml.cc`, `devicetracker.h`, `gpscore.h`, `util.cc` | `kismet-2013-03-R1` |
+| Aircraft | `phy_adsb.h`; before, `phy_rtladsb.h` | Commit `f6c845d` of 2026-12-26; `kismet-2020-12-R3` |
+| IEEE 802.15.4, Zigbee, Thread: fields, kinds of device, channels | `phy_802154.h`, `phy_802154.cc`, `tap_802_15_4.h` | Commit `f6c845d` |
+| Sensors | `phy_sensor.h`; before, `phy_rtl433.h` | Commit `f6c845d`; `kismet-2025-09-R1` |
+| Cell towers | `phy_cell.h` | Commit `f6c845d` |
+| Drones | `phy_uav_drone.h` | Commit `f6c845d` |
+| Channels of Bluetooth LE | `kis_dlt_btle_radio.cc` | Commit `f6c845d` |
+
 ## Registries (not included)
 
 SpectrumTrace reads these lists, but doesn't contain or redistribute them. Your program or its user supplies them as files.
@@ -40,6 +60,14 @@ Only facts were taken from these: what a network is called, or which number a de
 | Service number and default name of Meshtastic radios | Meshtastic, [client API](https://meshtastic.org/docs/development/device/client-api/) and [firmware](https://github.com/meshtastic/firmware) |
 | Setup network of Blink cameras | [Blink support](https://support.blinkforhome.com/en_US/setting-up-mini/setting-up-your-plug-in-camera) |
 | Networks of Arlo base stations | [Arlo community](https://community.arlo.com/t5/Arlo/Arlo-Base-Station-Network-Name-Changed/m-p/1722245) |
+
+## Sources of the radio types
+
+| What | Source |
+|---|---|
+| The address of an aircraft, and what "~" before it means | readsb, [description of its JSON files](https://github.com/wiedehopf/readsb/blob/dev/README-json.md) |
+| What CDMA and WCDMA towers are identified by | Android Open Source Project, [CellIdentityCdma](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/telephony/java/android/telephony/CellIdentityCdma.java) and [CellIdentityWcdma](https://github.com/aosp-mirror/platform_frameworks_base/blob/main/telephony/java/android/telephony/CellIdentityWcdma.java) |
+| Everything taken from Kismet | See [above](#kismet-facts-only) |
 
 ## Libraries
 

@@ -33,7 +33,7 @@ It has no user interface, keeps no database and makes no network requests, so an
 
 | Package | What it does | What it needs |
 |---|---|---|
-| `SpectrumTrace.Domain` | Value types (addresses, positions, signal strength, times), and the catalog of radio types and their attributes | Nothing |
+| `SpectrumTrace.Domain` | Value types (addresses, positions, signal strength, times), and the radio types: their attributes, how each tells its devices apart, and types of your own | Nothing |
 | `SpectrumTrace.Identification` | The rule engine, the starter rules, and the reader for the IEEE and Bluetooth lists | `SpectrumTrace.Domain` |
 | `SpectrumTrace.Importers` | The capture readers | `SpectrumTrace.Domain`, `Microsoft.Data.Sqlite` |
 
@@ -297,8 +297,8 @@ A pack can also state its `license` and `source`. A category has a `code`, a `na
 | Wardrive Go, database from a backup | `wardrive_go_sqlite` | One per logged sighting, then a summary per device | Tested |
 | Wardrive Go, aircraft (JSON) | `wardrive_go_aircraft` | A summary per aircraft | Tested |
 | Kismet database (`.kismet`) | `kismet_db` | One per packet that has a position, then a summary per device | Tested |
-| Kismet XML (`.netxml`) | `kismet_netxml` | A summary per network and per client | **Experimental** |
-| Kismet CSV (`.kismet.csv`) | `kismet_csv` | A summary per network | **Experimental** |
+| Kismet XML (`.netxml`, `.xml`) | `kismet_netxml` | A summary per network and per client | Tested, positions only with simulated ones |
+| Kismet CSV (`.kismet.csv`, `.csv`) | `kismet_csv` | A summary per network | Tested, positions only with simulated ones |
 | airodump-ng log (`.log.csv`) | `airodump_log` | One per reading | Tested, except positions |
 | airodump-ng CSV (`-01.csv`) | `airodump_summary` | A summary per access point and per client | Tested |
 | Packet capture (`.pcap`, `.cap`) | `pcap` | One per Wi-Fi frame that names its sender | Tested, except positions and PPI headers |
@@ -357,13 +357,13 @@ foreach ((string note, long count) in reader.Notes) {
 |---|---|
 | `Key` | Identifies the record within its file |
 | `RadioType` | The **file's own word** for the radio, such as `WIFI`, `BLE` or `IEEE802.11/Wi-Fi AP` |
-| `Identifier` | The device's address. For cell towers, `mcc-mnc-area-cell`. |
+| `Identifier` | The device's address. For cell towers, `mcc-mnc-area-cell`. `RadioType.TryIdentify` checks it: see [Radio types](#radio-types-and-attributes). |
 | `ObservedAt`, `WindowEnd` | When, in UTC. `WindowEnd` is set for records that cover a stretch of time. |
 | `WrittenTime`, `TimeIssue`, `ClockShift` | The time as the file has it, why there is no `ObservedAt`, and whether a change of the clocks made a local time doubtful. A phone that didn't know the time yet writes 1970; such records get no `ObservedAt`. The readers of Wardrive Go's and Kismet's databases don't set these properties. |
 | `Latitude`, `Longitude`, `AltitudeMeters`, `AccuracyMeters` | Where, in degrees and meters |
-| `PositionOf` | Whose position it is: the `Receiver`'s, or the `Transmitter`'s own |
+| `PositionOf` | Whose position it is: the `Receiver`'s, the `Transmitter`'s own, or `Unknown` if the file doesn't say |
 | `Signal`, `SignalMean` | Signal strength in dBm |
-| `FrequencyMhz`, `Channel` | For Wi-Fi, and for whatever Kismet gives a frequency |
+| `FrequencyMhz`, `Channel` | For Wi-Fi, and for whatever Kismet gives a frequency. Channels are counted as the radio type counts them. |
 | `Kind` | `RawEncounter` (one sighting), `Windowed` (several packets combined), `SourceSummary` (the file's own summary of a device) or `TrackPoint` (where the receiver was; no device) |
 | `PacketCount` | How many packets or sightings are behind it, if known |
 | `Session` | Groups what one receiver captured in one go |
@@ -373,6 +373,13 @@ foreach ((string note, long count) in reader.Notes) {
 **The numbers are as the file has them.** Files contain positions of 0, 0 and impossible signal strengths. Check them with the [value types](#value-types) before you use them.
 
 **Don't count summaries as sightings.** For devices that also have sightings of their own, a summary repeats them.
+
+### Kismet databases
+
+- **Summaries say more than packets.** The summary of a device has its names and details as fields. Kismet makes up a hardware address for aircraft, sensors, cell towers and drones; the summary has the real identifier in `Identifier` instead, if the file knows it. The packets of the same device still have the made-up address.
+- **Aircraft and drones:** once Kismet knew their position, some versions stored that one, and before that the receiver's. The file doesn't say which it is, so `PositionOf` is `Unknown`.
+- **Messages without a packet,** which Kismet keeps in a table of its own, aren't read. `messages_not_read` counts them. The devices that sent them still have a summary.
+- The details of aircraft, cell towers, IEEE 802.15.4 devices, sensors and drones were taken from Kismet's source code and tested with made-up data only.
 
 ### Kismet: combining packets
 
@@ -393,6 +400,10 @@ airodump-ng also writes a packet capture with UTC times. If that file is still i
 - The log repeats the last reading of a device many times a second. All of them are returned.
 - A signal of 0 or -1 means that the adapter measured none. `Signal` is then null, and the field `power` or `best_signal` has the original text.
 - Clients have the fields `associated_bssid` (the access point they were connected to) and `probed_ssid` (a network they asked for).
+- **Kismet itself** wrote names, altitudes and missing signals in its own way, in its CSV files and in its XML files. The readers recognize which program wrote a file, and undo this: an "é", for example, stands in those files as `\303\251`.
+- The old CSV files of Kismet give the position where the signal was strongest. The newer XML files give the average position.
+- The XML files of Kismet's versions up to May 2009 give only the area in which a device was heard. Their records have no position, and `devices_with_area_only` counts them.
+- For clients, Kismet's version of March 2013 writes the time they were last heard in the place of the first time, too. `ObservedAt` is then the same as `WindowEnd`. Other versions weren't checked for this.
 - airodump-ng writes names without quotes, so a comma in a name that a client asked for can't be told from the end of the name.
 
 ### Packet captures
@@ -470,9 +481,10 @@ internal sealed class LocalFile(string path) : IFileSource {
 
 ## From a capture to an identification
 
-Records use the names of their file (`SSID`), while `Identify` expects those of the catalog (`wifi.ssid`). **Your program has to translate between them for now.** For WiGLE's CSV files, it can look like this:
+Records use the words of their file. `RadioCatalog.FromSource` finds the radio type that is meant. For the other values, `Identify` expects the names of the catalog (`wifi.ssid` instead of `SSID`), and **your program has to translate those for now.** For WiGLE's CSV files, it can look like this:
 
 ```csharp
+using SpectrumTrace.Domain.Catalog;
 using SpectrumTrace.Identification;
 using SpectrumTrace.Importers;
 
@@ -481,22 +493,17 @@ ICaptureImporter importer = CaptureFormats.Importers.Single(i => i.ParserKey == 
 using ICaptureReader reader = importer.Open(Path.GetFullPath("capture.csv"), new ImportOptions());
 
 foreach (SourceRecord record in reader.Read()) {
-    string? radio = record.RadioType switch {
-        "WIFI" => "wifi",
-        "BT" => "bluetooth.classic",
-        "BLE" => "bluetooth.ble",
-        _ => null,
-    };
-    if (radio is null || record.Problem is not null) {
+    if (record.Problem is not null) {
         continue;
     }
 
+    RadioType radio = BuiltInCatalog.Catalog.FromSource(record.RadioType);
     List<KeyValuePair<string, string>> values = [];
     foreach (SourceField field in record.Fields.Where(f => f.Value.Length > 0)) {
         string? key = (field.Name, radio) switch {
-            ("SSID", "wifi") => "wifi.ssid",
-            ("SSID", _) => "bluetooth.name", // The column holds the name of Bluetooth devices, too.
-            ("MfgrId", not "wifi") => "bluetooth.manufacturer_company_id",
+            ("SSID", WifiRadio) => "wifi.ssid",
+            ("SSID", BluetoothRadio) => "bluetooth.name", // The column holds the name of Bluetooth devices, too.
+            ("MfgrId", BluetoothRadio) => "bluetooth.manufacturer_company_id",
             _ => null,
         };
         if (key is not null) {
@@ -504,7 +511,7 @@ foreach (SourceRecord record in reader.Read()) {
         }
     }
 
-    if (identifier.Identify(radio, record.Identifier, values) is [DeviceMatch headline, ..]) {
+    if (identifier.Identify(radio.Code.Value, record.Identifier, values) is [DeviceMatch headline, ..]) {
         Console.WriteLine($"{record.Identifier}: {headline.Label}");
     }
 }
@@ -514,23 +521,74 @@ foreach (SourceRecord record in reader.Read()) {
 
 ## Radio types and attributes
 
-`BuiltInCatalog.Catalog` holds the radio types and what can be known about each. Types form a tree, and each type also has the attributes of the types above it: `bluetooth.ble` has `bluetooth.name`.
+A radio type is an object of a class derived from `RadioType`. It knows what can be known about its devices, how files call it, and what identifies a device. What is particular to a kind of radio is in its own class: `WifiRadio`, `BluetoothLeRadio`, `AircraftRadio` and so on.
 
-| Radio type | Code |
-|---|---|
-| Wi-Fi | `wifi` |
-| Bluetooth | `bluetooth` |
-| Bluetooth Classic | `bluetooth.classic` |
-| Bluetooth LE | `bluetooth.ble` |
-| Cellular | `cellular` |
-| GSM | `cellular.gsm` |
-| WCDMA | `cellular.wcdma` |
-| CDMA | `cellular.cdma` |
-| LTE | `cellular.lte` |
-| 5G NR | `cellular.nr` |
-| Other / unrecognized | `other` |
+`BuiltInCatalog` has one object for each built-in type, such as `BuiltInCatalog.Wifi`, and `BuiltInCatalog.Catalog` has all of them. The objects never change, so the whole program can share them.
 
-`cellular` only groups the types below it. `bluetooth` is for sources that don't say which kind they mean.
+| Radio type | Code | Called in files | Support |
+|---|---|---|---|
+| Wi-Fi | `wifi` | `WIFI`, `W`, `IEEE802.11` | Tested |
+| Bluetooth | `bluetooth` | `BLUETOOTH` | Tested |
+| Bluetooth Classic | `bluetooth.classic` | `BT`, `B`, `BLUETOOTH/BR/EDR` | Tested |
+| Bluetooth LE | `bluetooth.ble` | `BLE`, `E`, `BTLE`, `BLUETOOTH/BTLE` | Tested |
+| Cellular | `cellular` | `CELL`, `CELLULAR` | Tested |
+| GSM | `cellular.gsm` | `GSM`, `G`, `CELLULAR/GSM` | **Experimental** |
+| WCDMA | `cellular.wcdma` | `WCDMA`, `UMTS`, `D`, `CELLULAR/WCDMA`, `CELLULAR/UMTS` | **Experimental** |
+| CDMA | `cellular.cdma` | `CDMA`, `C`, `CELLULAR/CDMA` | **Experimental** |
+| LTE | `cellular.lte` | `LTE`, `L`, `CELLULAR/LTE` | Tested |
+| 5G NR | `cellular.nr` | `NR`, `N`, `CELLULAR/NR` | Tested |
+| Aircraft | `aircraft` | `AIRCRAFT`, `ADSB`, `RTLADSB` | Tested |
+| IEEE 802.15.4 | `ieee802154` | `802.15.4` | **Experimental** |
+| Zigbee | `ieee802154.zigbee` | `ZIGBEE`, `802.15.4/Zigbee coordinator`, `802.15.4/Zigbee router`, `802.15.4/Zigbee device`, `802.15.4/Zigbee Green Power device` | **Experimental** |
+| Thread | `ieee802154.thread` | `THREAD`, `802.15.4/Thread router`, `802.15.4/Thread end device`, `802.15.4/Thread device` | **Experimental** |
+| Wireless sensor (433 MHz and similar) | `sensor` | `RFSENSOR`, `RTL433` | **Experimental** |
+| Drone | `drone` | `UAV`, `DRONE` | **Experimental** |
+| Other / unrecognized | `other` |  | Tested |
+
+**Experimental** means here that no capture with such devices was available. The type was written from descriptions and tested with made-up data only. `RadioType.IsExperimental` says so, too.
+
+Types form a tree, and a type has the attributes of the types above it as well: `bluetooth.ble` has `bluetooth.name`. `bluetooth`, `cellular` and `ieee802154` are also for sources that don't say which kind they mean.
+
+- **IEEE 802.15.4** is the radio beneath both Zigbee and Thread. The two look alike on the air, and a receiver can't always tell which one it heard.
+- **Drones** have this type when they were heard by a signal that only drones send. Many announce themselves by Wi-Fi or Bluetooth instead (Remote ID). Those stay Wi-Fi or Bluetooth devices, and Kismet's summaries give what they say in fields that begin with `uav_`.
+- **Other** is for every radio the catalog doesn't know. `other.phy_name` can keep what the source called it, so that the devices can later move to a type of their own.
+
+```csharp
+using SpectrumTrace.Domain.Catalog;
+using SpectrumTrace.Domain.Observations;
+
+RadioType type = BuiltInCatalog.Catalog.FromSource("BLE"); // What a file calls the radio
+Console.WriteLine($"{type.DisplayName}, code {type.Code}");
+Console.WriteLine($"2426 MHz is channel {type.ChannelAt(2426)}");
+
+if (!type.TryIdentify("02-00-00-00-00-01", out DeviceIdentity? identity)) {
+    Console.WriteLine("The address is damaged.");
+} else {
+    Console.WriteLine(identity is null ? "Nothing identifies this device." : $"{identity.Kind}: {identity.Identifier}");
+}
+
+foreach (AttributeDefinition attribute in BuiltInCatalog.Catalog.EffectiveAttributes(type.Code)) {
+    Console.WriteLine($"{attribute.Key} ({attribute.DataType}): {attribute.DisplayName}");
+}
+```
+
+`TryIdentify` returns false for a damaged identifier. Without a lasting one, such as for the address `00:00:00:00:00:00`, it returns true and no identity. The kinds are:
+
+| Radio type | Kind | Identifier |
+|---|---|---|
+| Wi-Fi | `wifi_bssid` | A hardware address |
+| Wi-Fi | `wifi_bssid_laa` | A hardware address that software chose |
+| Bluetooth Classic | `bt_bd_addr` | A hardware address |
+| Bluetooth, Bluetooth LE | `bt_address_unknown` | A hardware address. No supported file says whether it is a lasting one. |
+| Cellular | `cell_global_id` | `mcc-mnc-area-cell` |
+| Aircraft | `icao_address` | The six hexadecimal digits of the aircraft's address |
+| Aircraft | `aircraft_other` | `~` and six digits: a number that isn't from the ICAO |
+| IEEE 802.15.4, Zigbee, Thread | `eui64` | The lasting address of eight bytes |
+| IEEE 802.15.4, Zigbee, Thread | `ieee802154_short` | The number of the network and the short address, two bytes each. A device can get another one. |
+| Drone | `drone_serial` | The serial number |
+| All others, and drones without a serial number | `source_key` | Whatever the source uses |
+
+### Attributes
 
 | Attribute | Name | Type | Several values |
 |---|---|---|---|
@@ -560,6 +618,13 @@ foreach (SourceRecord record in reader.Read()) {
 | `cellular.gsm.lac` | Location area code | Whole number |  |
 | `cellular.gsm.cid` | Cell ID | Whole number |  |
 | `cellular.gsm.arfcn` | ARFCN | Whole number |  |
+| `cellular.wcdma.lac` | Location area code | Whole number |  |
+| `cellular.wcdma.cid` | Cell ID | Whole number |  |
+| `cellular.wcdma.psc` | Primary scrambling code | Whole number |  |
+| `cellular.wcdma.uarfcn` | UARFCN | Whole number |  |
+| `cellular.cdma.sid` | System ID | Whole number |  |
+| `cellular.cdma.nid` | Network ID | Whole number |  |
+| `cellular.cdma.bsid` | Base station ID | Whole number |  |
 | `cellular.lte.tac` | Tracking area code | Whole number |  |
 | `cellular.lte.eci` | E-UTRAN cell ID | Whole number |  |
 | `cellular.lte.pci` | Physical cell ID | Whole number |  |
@@ -568,19 +633,63 @@ foreach (SourceRecord record in reader.Read()) {
 | `cellular.nr.nci` | NR cell ID | Whole number |  |
 | `cellular.nr.pci` | Physical cell ID | Whole number |  |
 | `cellular.nr.nrarfcn` | NR-ARFCN | Whole number |  |
+| `aircraft.flight` | Flight or call sign | Text |  |
+| `aircraft.registration` | Registration | Text |  |
+| `aircraft.model` | Model | Text |  |
+| `aircraft.owner` | Registered owner | Text |  |
+| `aircraft.squawk` | Squawk | Text |  |
+| `ieee802154.pan_id` | PAN ID | Whole number |  |
+| `ieee802154.ext_pan_id` | Extended PAN ID | Bytes, in hexadecimal |  |
+| `ieee802154.short_addr` | Short address | Whole number |  |
+| `ieee802154.role` | Role in the network | Text |  |
+| `ieee802154.zigbee.stack_profile` | Stack profile | Whole number |  |
+| `ieee802154.thread.network_name` | Network name | Text |  |
+| `sensor.model` | Model | Text |  |
+| `sensor.sensor_id` | Sensor ID | Text |  |
+| `sensor.subchannel` | Channel set on the sensor | Text |  |
+| `sensor.battery` | Battery | Text |  |
+| `sensor.temperature_c` | Temperature (°C) | Number |  |
+| `sensor.humidity` | Humidity or moisture (%) | Number |  |
+| `sensor.pressure_kpa` | Tire pressure (kPa) | Number |  |
+| `drone.manufacturer` | Manufacturer | Text |  |
+| `drone.model` | Model | Text |  |
+| `drone.serial_number` | Serial number | Text |  |
+| `drone.registration_id` | Registration | Text |  |
+| `drone.operator_id` | Operator ID | Text |  |
 | `other.phy_name` | Source radio name | Text |  |
 
-`EffectiveAttributes` lists what a type has, inherited attributes included:
+### Radio types of your own
+
+A `CustomRadioType` is a radio type that your program's user defines, for example in a settings window. It is made from a `CustomRadioDefinition`, a plain record that a program can keep in its database:
 
 ```csharp
+using SpectrumTrace.Domain;
 using SpectrumTrace.Domain.Catalog;
 
-foreach (AttributeDefinition attribute in BuiltInCatalog.Catalog.EffectiveAttributes(RadioTypeCode.Parse("bluetooth.ble"))) {
-    Console.WriteLine($"{attribute.Key} ({attribute.DataType}): {attribute.DisplayName}");
+CustomRadioDefinition definition = new(
+    Key: "zwave",
+    DisplayName: "Z-Wave",
+    MapColor: "#6B46C1",
+    SourceNames: ["Z-Wave"],
+    Fields: [new("home_id", "Home ID", AttributeDataType.String, IsSearchable: true)]);
+
+Result<CustomRadioType> type = CustomRadioType.Create(definition);
+if (!type.IsSuccess) {
+    Console.WriteLine($"{type.Error.Field}: {type.Error.Message}");
+    return;
 }
+
+Result<RadioCatalog> catalog = BuiltInCatalog.Catalog.With([type.Value]);
+Console.WriteLine(catalog.IsSuccess
+    ? $"{catalog.Value.FromSource("Z-Wave").Code} has {catalog.Value.EffectiveAttributes(type.Value.Code)[0].Key}"
+    : catalog.Error.Message);
 ```
 
-A program can build its own `RadioCatalog` with further types and attributes, and pass it to the rules. The readers don't use the catalog.
+- **The code always begins with `custom.`,** so it can't clash with a type that a later version of the library brings.
+- **`With` returns a new catalog** and leaves the old one as it is. It takes all custom types at once and replaces those from before. If two types claim the same source name, it is refused.
+- **Pass that catalog on:** to `FromSource`, `RulePackFile.Parse` and `DeviceIdentifier`. Rules can then test the new attributes.
+- **The readers don't need it.** They give every radio a file contains, under the file's own word.
+- Custom types take identifiers as they are, and don't turn frequencies into channels.
 
 ## Value types
 
@@ -592,7 +701,7 @@ A program can build its own `RadioCatalog` with further types and attributes, an
 | `Dbm` | A signal strength from -160 to 20 dBm. `MeanDbm` averages power, not the numbers. |
 | `Instant`, `Period` | A UTC time in milliseconds, and a stretch of time |
 | `WifiChannel` | The channel that belongs to a frequency |
-| `DeviceIdentity` | What identifies a device, by radio type. Placeholder addresses such as `00:00:00:00:00:00` identify nothing. |
+| `DeviceIdentity` | What identifies a device. Made by `RadioType.TryIdentify`. |
 
 ```csharp
 using SpectrumTrace.Domain.Values;
@@ -610,7 +719,7 @@ Console.WriteLine($"Channel {WifiChannel.FromFrequency(2437)}");
 
 | What happened | What you get |
 |---|---|
-| A rule pack has a mistake | A `Result` whose `Error` says what is wrong |
+| A rule pack or the definition of a radio type has a mistake | A `Result` whose `Error` says what is wrong |
 | A list isn't one the library knows | `RegistryFile.Read` returns null |
 | A file isn't a capture | `Detect` returns null |
 | One line of a text file is unreadable | A record with a `Problem` |
@@ -629,7 +738,7 @@ A `DeviceIdentifier`, a `RuleSet`, a `RadioCatalog` and everything in `CaptureFo
 
 - **Findings are likely, not proven.** Names can be imitated, one manufacturer makes many things, and randomized addresses say nothing about a manufacturer.
 - **The starter rules can't be complete.** Finding nothing doesn't mean that nothing is there.
-- **Only the formats listed above can be read,** and some of them are experimental.
+- **Only the formats listed above can be read,** and some of them are experimental. So are some of the radio types.
 - **Translating field names is up to your program,** as described above.
 
 ## Privacy and responsible use
@@ -652,7 +761,7 @@ Warnings count as errors. Package versions are locked. The workflow in `.github/
 
 | Folder | Contents |
 |---|---|
-| `src/SpectrumTrace.Domain` | Value types and the catalog |
+| `src/SpectrumTrace.Domain` | Value types and the radio types |
 | `src/SpectrumTrace.Identification` | The rule engine, `starter-rules.json` and the list reader |
 | `src/SpectrumTrace.Importers` | The capture readers |
 | `src/Shared` | The CSV reader, compiled into both libraries that need it |
@@ -665,6 +774,12 @@ Warnings count as errors. Package versions are locked. The workflow in `.github/
 1. Write a class that implements `ICaptureImporter`, and a reader that implements `ICaptureReader`. The reader must always give the same records in the same order.
 2. Add it to `CaptureFormats.All`, and a signature to `FormatDetector` that recognizes the file by its contents. Mark it as experimental until it has been checked against real files.
 3. Add tests with made-up data, including damaged files.
+
+**To add a built-in radio type:**
+
+1. Derive a class from `RadioType`, or from an existing type if the new one is a kind of it. Declare its attributes in the constructor. Override `TryRead` if its devices have identifiers of a known form, and `ChannelAt` if its channels are known.
+2. Add an object of it to `BuiltInCatalog`, below its parent in `Catalog`. Mark it as experimental until it has been checked against a real capture.
+3. Name the source of each fact in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 **To change the starter rules,** edit `starter-rules.json` and raise its `version`. Only use facts whose source you can name, and add the source to [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Don't copy from GPL-licensed projects: the notices explain why.
 

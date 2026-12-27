@@ -1,63 +1,92 @@
 namespace SpectrumTrace.Domain.Catalog;
 
 /// <summary>
-/// An immutable snapshot of the radio types and their attributes at one catalog version.
-/// It answers tree questions in memory and holds the rules for extending the tree.
+/// The radio types that a program works with: the built-in ones, and those its user has defined. It never changes, so
+/// threads can share it. <see cref="With"/> makes another one.
 /// </summary>
 public sealed class RadioCatalog {
+    private readonly RadioType[] _ordered;
     private readonly Dictionary<RadioTypeCode, RadioType> _types;
-    private readonly ILookup<RadioTypeCode, AttributeDefinition> _declared;
-    private readonly ILookup<string, RadioType> _childrenByParent;
+    private readonly Dictionary<string, RadioType> _bySourceName;
 
-    public RadioCatalog(long version, IEnumerable<RadioType> types, IEnumerable<AttributeDefinition> attributes) {
-        Version = version;
-        _types = types.ToDictionary(t => t.Code);
-        _declared = attributes.ToLookup(a => a.DeclaredOn);
-        _childrenByParent = _types.Values
-            .OrderBy(t => t.SortOrder)
-            .ThenBy(t => t.Code.Value, StringComparer.Ordinal)
-            .ToLookup(t => t.Code.Parent?.Value ?? string.Empty);
-
-        if (_types.Values.FirstOrDefault(t => t.Code.Parent is { } p && !_types.ContainsKey(p)) is { } orphan) {
-            throw new InvalidOperationException($"Radio type '{orphan.Code}' has no parent in the catalog.");
+    internal RadioCatalog(IReadOnlyList<RadioType> types) {
+        if (Check(types) is { } error) {
+            throw new ArgumentException(error.Message, nameof(types));
         }
+
+        _ordered = [.. types];
+        _types = types.ToDictionary(t => t.Code);
+        _bySourceName = types.SelectMany(t => t.SourceNames.Select(n => (Name: n, Type: t)))
+            .ToDictionary(n => n.Name, n => n.Type, StringComparer.OrdinalIgnoreCase);
     }
 
-    public long Version { get; }
+    /// <summary>In the order in which to list them.</summary>
+    public IReadOnlyList<RadioType> Types => _ordered;
 
-    public IReadOnlyCollection<RadioType> Types => _types.Values;
-
-    public IEnumerable<RadioType> Roots => _childrenByParent[string.Empty];
+    public IEnumerable<RadioType> Roots => _ordered.Where(t => t.Code.Parent is null);
 
     public RadioType? Find(RadioTypeCode code) => _types.GetValueOrDefault(code);
 
     public IEnumerable<RadioType> ChildrenOf(RadioTypeCode code) {
         ArgumentNullException.ThrowIfNull(code);
-        return _childrenByParent[code.Value];
+        return _ordered.Where(t => t.Code.Parent == code);
     }
 
     /// <summary>
-    /// Every attribute valid for a type: those inherited from its ancestors (root first), then its own.
+    /// The type that a capture file means by its word for a radio, such as <c>WIFI</c> or <c>IEEE802.11/Wi-Fi AP</c>. If
+    /// the whole isn't known, the part before the slash counts.
+    /// </summary>
+    /// <returns><see cref="BuiltInCatalog.Other"/> when no type has the name.</returns>
+    public RadioType FromSource(string? name) {
+        string text = name?.Trim() ?? string.Empty;
+        return _bySourceName.GetValueOrDefault(text)
+            ?? _bySourceName.GetValueOrDefault(text.Split('/')[0])
+            ?? BuiltInCatalog.Other;
+    }
+
+    /// <summary>
+    /// Every attribute valid for a type: those inherited from the types above it (root first), then its own.
     /// </summary>
     public IReadOnlyList<AttributeDefinition> EffectiveAttributes(RadioTypeCode code) {
-        Stack<RadioTypeCode> path = [];
+        Stack<RadioType> path = [];
         for (RadioTypeCode? current = code; current is not null; current = current.Parent) {
-            path.Push(current);
+            if (Find(current) is { } type) {
+                path.Push(type);
+            }
         }
 
-        return [.. path.SelectMany(p => _declared[p]
-            .OrderBy(a => a.SortOrder)
-            .ThenBy(a => a.Code, StringComparer.Ordinal))];
+        return [.. path.SelectMany(t => t.Attributes)];
     }
 
     /// <summary>
-    /// The attribute that would make <paramref name="attributeCode"/> ambiguous if it were declared on
-    /// <paramref name="on"/>. Both directions matter: an ancestor's attribute would be shadowed, and a
-    /// descendant's attribute would start shadowing the new one.
+    /// A catalog with these custom types in place of the ones that this catalog has. It is refused if two types have the
+    /// same code, or claim the same source name.
     /// </summary>
-    public AttributeDefinition? FindConflict(RadioTypeCode on, string attributeCode) =>
-        _declared
-            .Where(group => group.Key.IsOnSamePathAs(on))
-            .SelectMany(group => group)
-            .FirstOrDefault(a => a.Code == attributeCode);
+    public Result<RadioCatalog> With(IEnumerable<CustomRadioType> customTypes) {
+        List<RadioType> types = [.. _ordered.Where(t => t is not CustomRadioType)];
+        types.InsertRange(types.FindIndex(t => t is CustomRadioGroup) + 1, customTypes);
+        return Check(types) is { } error ? error : new RadioCatalog(types);
+    }
+
+    private static Error? Check(IReadOnlyList<RadioType> types) {
+        HashSet<RadioTypeCode> codes = [];
+        Dictionary<string, RadioType> names = new(StringComparer.OrdinalIgnoreCase);
+        foreach (RadioType type in types) {
+            if (!codes.Add(type.Code)) {
+                return new Error($"There are two radio types '{type.Code}'.");
+            }
+
+            if (type.Code.Parent is { } parent && !codes.Contains(parent)) {
+                return new Error($"The radio type '{type.Code}' has no parent in the catalog.");
+            }
+
+            foreach (string name in type.SourceNames) {
+                if (!names.TryAdd(name, type)) {
+                    return new Error($"The source name '{name}' of '{type.DisplayName}' already belongs to '{names[name].DisplayName}'.");
+                }
+            }
+        }
+
+        return null;
+    }
 }

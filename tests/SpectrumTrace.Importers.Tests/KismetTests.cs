@@ -1,3 +1,4 @@
+using SpectrumTrace.Domain.Catalog;
 using SpectrumTrace.Domain.Observations;
 using SpectrumTrace.Domain.Values;
 using SpectrumTrace.Importers;
@@ -112,12 +113,51 @@ public sealed class KismetTests : IDisposable {
     }
 
     [Fact]
+    public void Other_radios_are_identified_by_what_they_send_and_not_by_the_address_that_Kismet_makes_up() {
+        string file = _folder.Database(Schema + "CREATE TABLE data (ts_sec INT); INSERT INTO data VALUES (1), (2);" +
+            Device("ADSB", "Airplane", """{"adsb.device":{"adsb.device.icao":"A1B2C3","adsb.device.callsign":"TEST123"}}""") +
+            Device("RFSENSOR", "Sensor", """{"sensor.device":{"sensor.device.common":{"sensor.device.model":"Acme-7","sensor.device.id":"7"},"sensor.device.thermometer":{"sensor.device.temperature":21.5},"sensor.device.tpms":{"sensor.device.tpms.pressure_kpa":0}}}""") +
+            Device("802.15.4", "Zigbee router", """{"802154.device":{"802154.device.pan_id":4660,"802154.device.short_addr":65535,"802154.device.network_type":"Zigbee"}}""") +
+            Device("UAV", "DJI UAV", """{"kismet.device.base.phyname":"UAV","uav.device":{"uav.serialnumber":"TEST0SERIAL","uav.model":"M"}}""") +
+            Device("IEEE802.11", "Drone / UAV", """{"kismet.device.base.phyname":"IEEE802.11","uav.device":{"uav.serialnumber":"TEST0SERIAL","uav.remoteid":{"uav.remoteid.operator_id":"OP1"}}}""") +
+            Device("Cellular", "Cell", """{"cellular.device":{"cellular.cell.mcc":"001","cellular.cell.mnc":"01","cellular.cell.tac":12,"cellular.cell.cellid":345,"cellular.cell.rat":"LTE"}}""") +
+            Device("Cellular", "Cell (Partial)", """{"cellular.device":{"cellular.cell.pci":7,"cellular.cell.rat":"NR"}}""") +
+            Device("Z-Wave", "Z-Wave Node", "[]"));
+
+        (List<SourceRecord> records, IReadOnlyDictionary<string, long> notes) = Read(file, 1);
+
+        const string MadeUp = "02:00:00:00:00:09";
+        Assert.Equal(["a1b2c3", MadeUp, MadeUp, "TEST0SERIAL", MadeUp, "001-01-12-345", null, MadeUp], records.Select(r => r.Identifier));
+        Assert.Equal(
+            ["aircraft", "sensor", "ieee802154.zigbee", "drone", "wifi", "cellular.lte", "cellular.nr", "other"],
+            records.Select(r => BuiltInCatalog.Catalog.FromSource(r.RadioType).Code.Value));
+        Assert.Contains(new SourceField("callsign", "TEST123"), records[0].Fields);
+        Assert.Equal(["type", "model", "id", "temperature", "phy"], records[1].Fields.Select(f => f.Name));
+        Assert.Equal(["type", "pan_id", "network_type", "phy"], records[2].Fields.Select(f => f.Name));
+        Assert.Contains(new SourceField("uav_operator_id", "OP1"), records[4].Fields);
+        Assert.Equal(2, notes["messages_not_read"]);
+    }
+
+    [Theory]
+    [InlineData(false, PositionSubject.Unknown)]
+    [InlineData(true, PositionSubject.Receiver)]
+    public void Older_versions_mix_the_positions_of_aircraft_with_those_of_the_receiver(bool isNew, PositionSubject expected) {
+        string column = isNew ? "ALTER TABLE devices ADD COLUMN reported_avg_lat REAL;" : string.Empty;
+        string file = _folder.Database(Schema + Device("ADSB", "Airplane", "{}") + Device("IEEE802.11", "Wi-Fi AP", "{}") + column);
+
+        Assert.Equal([expected, PositionSubject.Receiver], Read(file, 1).Records.Select(r => r.PositionOf));
+    }
+
+    [Fact]
     public void A_session_is_described_by_its_receiver() {
         using ICaptureReader reader = new KismetImporter().Open(Capture(), new ImportOptions());
 
         Assert.Equal("wlan0", reader.DescribeSession("radio-1")["interface"]);
         Assert.Empty(reader.DescribeSession("devices"));
     }
+
+    private static string Device(string phy, string type, string details) =>
+        $"INSERT INTO devices VALUES (1772366400, 1772366460, 'k', '{phy}', '02:00:00:00:00:09', 0, 10.5, 20.5, '{type}', '{details}');\n";
 
     private static string Packet(int second, string device, double latitude, int signal, double longitude = 20, int error = 0) =>
         FormattableString.Invariant(

@@ -6,7 +6,7 @@ namespace SpectrumTrace.Importers;
 /// <summary>One packet with a position, reduced to what an observation needs.</summary>
 internal readonly record struct Packet(
     long RowId, Instant At, string Phy, string Address, string DataSource, double Latitude, double Longitude,
-    double? Altitude, int? Signal, int? FrequencyMhz);
+    double? Altitude, int? Signal, int? FrequencyMhz, int? Channel, PositionSubject PositionOf);
 
 /// <summary>
 /// Consecutive packets of one device from one receiver that become a single observation: the first packet's time,
@@ -54,7 +54,8 @@ internal sealed class PacketGroup(Packet first) {
             Signal = signals.Count == 0 ? null : signals.Max(s => s.Value),
             SignalMean = signals.Count == 0 ? null : Dbm.MeanDbm(signals),
             FrequencyMhz = first.FrequencyMhz,
-            Channel = first.FrequencyMhz is { } megahertz ? WifiChannel.FromFrequency(megahertz) : null,
+            Channel = first.Channel,
+            PositionOf = first.PositionOf,
             PacketCount = _packets.Count,
         };
     }

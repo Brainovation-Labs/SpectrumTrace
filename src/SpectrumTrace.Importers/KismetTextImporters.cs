@@ -52,10 +52,14 @@ internal sealed class KismetCsvImporter : ICaptureImporter {
         string signal = f[^(FirstTimeFromEnd - 3)];
         string quality = f[^(FirstTimeFromEnd - 2)];
 
+        // airodump-ng writes "0" for the kind of IP address, Kismet a word.
+        bool isFromKismet = SourceText.Whole(f[^3]) is null;
+
         // airodump-ng puts the signal in the column for the quality. Neither column is dBm unless it is negative.
         int? strength = SourceText.Signal(signal) is { } s and < 0 ? s : SourceText.Signal(quality) is { } q and < 0 ? q : null;
         List<SourceField> fields = [];
-        fields.AddName(string.Join(';', f[2..^AfterName]), f[1] != "probe");
+        string name = string.Join(';', f[2..^AfterName]);
+        fields.AddName(isFromKismet ? KismetText.OldName(name) : name, f[1] != "probe");
         fields.AddText("security", f[^(Columns - 7)].Trim());
         fields.AddText("network_type", f[1].Trim());
         if (strength is null) {
@@ -71,7 +75,7 @@ internal sealed class KismetCsvImporter : ICaptureImporter {
             PacketCount = SourceText.Whole(f[^(Columns - 16)]),
             Latitude = SourceText.Real(f[^7]),
             Longitude = SourceText.Real(f[^6]),
-            AltitudeMeters = SourceText.Real(f[^5]),
+            AltitudeMeters = isFromKismet ? KismetText.Meters(SourceText.Real(f[^5])) : SourceText.Real(f[^5]),
             Fields = fields,
             Problem = MacAddress.TryParse(address, out MacAddress _) ? null : "The line has no valid device address.",
         }).At(SourceTime.FromCtime(f[^FirstTimeFromEnd], zone));
@@ -92,6 +96,7 @@ internal sealed class KismetXmlImporter : ICaptureImporter {
         private readonly TimeZoneInfo _zone;
         private readonly Dictionary<string, string> _details;
         private readonly Dictionary<string, long> _notes = [];
+        private readonly bool _isFromKismet;
 
         public Reader(string path, TimeZoneInfo? zone) {
             (DateTime? first, string? program) = ReadGuard.Run(() => {
@@ -104,6 +109,9 @@ internal sealed class KismetXmlImporter : ICaptureImporter {
                 _details["program"] = program;
             }
 
+            // Kismet writes its version, like "2013.03.R1" or "old-2009.05.R1". Others write their own name.
+            _isFromKismet = program is not null
+                && (char.IsAsciiDigit(program.FirstOrDefault()) || program.StartsWith("old-", StringComparison.Ordinal));
             _zone = zone!;
             _xml = OpenXml(path);
         }
@@ -154,13 +162,15 @@ internal sealed class KismetXmlImporter : ICaptureImporter {
             _notes.Set("unreadable_characters", _xml.Replaced);
         }
 
-        private static List<SourceField> NetworkFields(XElement network, string type) {
+        private List<SourceField> NetworkFields(XElement network, string type) {
             List<SourceField> fields = [];
             foreach (XElement ssid in network.Children("SSID")) {
-                fields.AddName(ssid.Child("essid")?.Value ?? string.Empty, true);
-                foreach (XElement encryption in ssid.Children("encryption")) {
-                    fields.AddText("encryption", encryption.Value.Trim());
-                }
+                fields.AddName(ssid.HasElements ? Name(ssid.Child("essid")) : _isFromKismet ? KismetText.OldName(ssid.Value) : ssid.Value, true);
+            }
+
+            // Versions before 2009 give the encryption of the network instead of that of each name.
+            foreach (XElement encryption in network.Children("SSID").Append(network).SelectMany(e => e.Children("encryption"))) {
+                fields.AddText("encryption", encryption.Value.Trim());
             }
 
             fields.AddText("manuf", network.ChildText("manuf") ?? string.Empty);
@@ -168,29 +178,40 @@ internal sealed class KismetXmlImporter : ICaptureImporter {
             return fields;
         }
 
-        private static List<SourceField> ClientFields(XElement client, string? network) {
+        private List<SourceField> ClientFields(XElement client, string? network) {
             List<SourceField> fields = [];
             if (MacAddress.TryParse(network, out MacAddress accessPoint)) {
                 fields.Add(new SourceField("associated_bssid", accessPoint.ToString()));
             }
 
             foreach (XElement ssid in client.Children("SSID")) {
-                fields.AddText("probed_ssid", ssid.Child("ssid")?.Value ?? string.Empty);
+                fields.AddText("probed_ssid", Name(ssid.Child("ssid")));
             }
 
             fields.AddText("manuf", client.ChildText("client-manuf") ?? string.Empty);
             return fields;
         }
 
+        /// <summary>Without a position, Kismet writes a smallest latitude of 90 and a greatest of -90.</summary>
+        private static bool HasArea(XElement? area, string smallest, string greatest) =>
+            SourceText.Real(area?.ChildText(smallest)) <= SourceText.Real(area?.ChildText(greatest));
+
+        private string Name(XElement? element) => _isFromKismet ? KismetText.Name(element?.Value ?? string.Empty) : element?.Value ?? string.Empty;
+
         private SourceRecord Describe(string key, XElement element, string address, List<SourceField> fields) {
             XElement? signal = element.Child("snr-info");
-            string? strongest = signal?.ChildText("max_signal_dbm");
+            string? strongest = KismetText.Signal(signal?.ChildText("max_signal_dbm"));
             fields.AddPower(strongest ?? string.Empty);
 
             // Like "2412 357": a frequency, and how many packets were on it. Kismet lists one line per frequency.
             int? frequency = element.Children("freqmhz").Select(f => f.Value.Trim().Split(' '))
                 .MaxBy(f => SourceText.Whole(f.ElementAtOrDefault(1)) ?? 0) is { } best ? SourceText.Whole(best[0]) : null;
             XElement? position = element.Child("gps-info");
+            if (position?.Child("avg-lat") is null && HasArea(position, "min-lat", "max-lat")
+                || HasArea(element.Child("client-gps-info"), "client-min-lat", "client-max-lat")) {
+                _notes.Count("devices_with_area_only");
+            }
+
             return new SourceRecord {
                 Key = key,
                 RadioType = "WIFI",
