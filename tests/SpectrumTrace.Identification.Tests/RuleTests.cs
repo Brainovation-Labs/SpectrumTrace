@@ -104,7 +104,7 @@ public sealed class RuleTests {
     [InlineData("bluetooth.ble", "bluetooth.reported_maker=Flipper Zero (White)", "Flipper Zero")]
     [InlineData("bluetooth.ble", "bluetooth.reported_maker=Lovense;bluetooth.reported_category=Lovense toy", null)] // Nobody else's business.
     [InlineData("wifi", "wifi.reported_maker=Axon Networks Inc.;wifi.reported_category=WiFi AP", null)] // Not the body camera company.
-    [InlineData("wifi", "wifi.reported_maker=Newcomer;wifi.reported_category=Newcomer CCTV camera", "Security camera")]
+    [InlineData("wifi", "wifi.reported_maker=Newcomer;wifi.reported_category=Newcomer CCTV camera", "CCTV camera")]
     [InlineData("wifi", "wifi.reported_maker=Newcomer;wifi.reported_category=Newcomer drone", "Drone")]
     [InlineData("wifi", "wifi.reported_maker=DJI;wifi.reported_category=DJI drone;wifi.ssid=OsmoAction4", null)]
     [InlineData("bluetooth.ble", "bluetooth.name=S1a2b3c4d5e6f7081C;bluetooth.reported_maker=Newcomer;bluetooth.reported_category=Newcomer tracker", "Tesla vehicle")]
@@ -200,6 +200,64 @@ public sealed class RuleTests {
     public void Rules_that_could_never_work_are_refused_with_the_reason(string condition, string reason) =>
         Assert.Contains(reason, Parse(condition).Error!.Message, StringComparison.Ordinal);
 
+    /// <summary>Whoever writes a pack can't put an unverifiable verdict before a finding of the library's own.</summary>
+    [Fact]
+    public void A_rule_about_a_reported_verdict_comes_last_whatever_its_priority() {
+        RuleSet rules = Compile([
+            Rule("reported", 1, 1, new RuleCondition(DerivedSubject.ReportedMaker, ConditionOperator.NotEmpty)),
+            Rule("own", 900, 0.1, new RuleCondition("wifi.ssid", ConditionOperator.NotEmpty)),
+        ]);
+
+        Assert.Equal([1, 0], rules.Classify(Device("wifi", "02:00:00:00:00:01", "wifi.ssid=x;wifi.reported_maker=y")).RuleIds);
+    }
+
+    [Fact]
+    public void A_hit_names_the_values_that_made_each_condition_hold() {
+        RuleSet rules = Compile([
+            Rule("one", 100, 1, Text("wifi.ssid", "\"Lobby\"", ConditionOperator.Prefix), Text(DerivedSubject.Organization, "\"Axis\"", ConditionOperator.Prefix),
+                Text("wifi.ssid", "\"Guest\"", ConditionOperator.Prefix) with { Negate = true }),
+        ]);
+
+        RuleHit hit = Assert.Single(rules.Classify(Device("wifi", "a0:00:01:00:00:01", "wifi.ssid=Lobby 1;wifi.ssid=Other;wifi.ssid=Lobby 2")).Hits);
+
+        Assert.Equal(["wifi.ssid", DerivedSubject.Organization], hit.Basis.Select(b => b.Subject));
+        Assert.Equal(["Lobby 1", "Lobby 2"], hit.Basis[0].Values);
+        Assert.Equal(["Axis Communications AB"], hit.Basis[1].Values);
+    }
+
+    /// <summary>What an exclusion takes away stays visible, so that somebody can disagree with it.</summary>
+    [Fact]
+    public void Excluded_rules_are_kept_apart() {
+        RulePack pack = RulePackFile.Parse(RulePackFile.ReadStarter(), _catalog).Value!;
+
+        DeviceClassification result = Compile(pack.Rules).Classify(Device("wifi", "a0:00:02:00:00:01", "wifi.ssid=OsmoAction4"));
+
+        Assert.Empty(result.Hits);
+        Assert.Equal("osmo_network", pack.Rules[(int)Assert.Single(result.Exclusions).RuleId].Key);
+        Assert.Equal("dji", pack.Rules[(int)Assert.Single(result.Excluded).RuleId].Key);
+    }
+
+    /// <summary>Negated conditions can hold for a device that has no values at all, so such rules need to be tried on all.</summary>
+    [Fact]
+    public void A_rule_of_negated_conditions_only_applies_to_a_device_without_values() {
+        RuleSet rules = Compile([Rule("none", 100, 1, new RuleCondition("wifi.ssid", ConditionOperator.Empty))]);
+
+        Assert.Empty(Assert.Single(rules.Classify(Device("wifi", "02:00:00:00:00:01", "")).Hits).Basis);
+        Assert.Empty(rules.Classify(Device("wifi", "02:00:00:00:00:01", "wifi.ssid=x")).Hits);
+    }
+
+    /// <summary>More names than the engine remembers answers for, from several threads.</summary>
+    [Fact]
+    public void Many_different_names_change_nothing() {
+        RuleSet rules = Compile([Rule("even", 100, 1, Text("wifi.ssid", "\"[02468]$\"", ConditionOperator.Regex))]);
+
+        int[] wrong = [.. Enumerable.Range(0, 150_000).AsParallel()
+            .Where(i => rules.Classify(new DeviceFacts(i, BuiltInCatalog.Wifi.Code, "02:00:00:00:00:01",
+                new[] { $"Net {i % 100_000}" }.ToLookup(_ => "wifi.ssid"))).Hits.Count != 1 - (i % 2))];
+
+        Assert.Empty(wrong);
+    }
+
     /// <summary>A pattern that takes other engines longer than the age of the universe on this name.</summary>
     [Fact(Timeout = 10_000)]
     public async Task A_malicious_name_cannot_stall_a_pattern() {
@@ -209,6 +267,12 @@ public sealed class RuleTests {
             Compile([rule]).Classify(Device("wifi", "a0:00:01:00:00:01", $"wifi.ssid={new string('a', 5_000)}!")).RuleIds),
             TestContext.Current.CancellationToken);
     }
+
+    private static Rule Rule(string key, int priority, double confidence, params RuleCondition[] conditions) =>
+        new(key, "any", key, conditions, Priority: priority, Confidence: confidence);
+
+    private static RuleCondition Text(string subject, string json, ConditionOperator op) =>
+        new(subject, op, JsonDocument.Parse(json).RootElement);
 
     private Result<RulePack> Parse(string condition) => RulePackFile.Parse(Encoding.UTF8.GetBytes(
         $$"""

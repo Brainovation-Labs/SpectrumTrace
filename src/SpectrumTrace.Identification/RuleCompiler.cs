@@ -1,6 +1,4 @@
-using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using SpectrumTrace.Domain;
 using SpectrumTrace.Domain.Catalog;
 
@@ -37,9 +35,9 @@ public sealed class RuleCompiler(RadioCatalog catalog) {
             return new Error("a rule needs at least one condition.");
         }
 
-        List<CompiledCondition> conditions = [];
+        List<Condition> conditions = [];
         foreach (RuleCondition condition in rule.When) {
-            Result<CompiledCondition> compiled = Compile(condition);
+            Result<ValueCondition> compiled = Compile(condition);
             if (!compiled.IsSuccess) {
                 return compiled.Error;
             }
@@ -47,7 +45,7 @@ public sealed class RuleCompiler(RadioCatalog catalog) {
             conditions.Add(compiled.Value);
         }
 
-        return new CompiledRule(id, rule, scope, conditions);
+        return new CompiledRule(id, rule, scope, conditions.Count == 1 ? conditions[0] : new AllOf(conditions));
     }
 
     private static bool IsNumeric(AttributeDefinition? attribute) =>
@@ -61,15 +59,15 @@ public sealed class RuleCompiler(RadioCatalog catalog) {
         _ => null,
     };
 
-    private Result<CompiledCondition> Compile(RuleCondition condition) {
+    private Result<ValueCondition> Compile(RuleCondition condition) {
         AttributeDefinition? attribute = null;
         if (!DerivedSubject.All.Contains(condition.Subject) && !_attributes.TryGetValue(condition.Subject, out attribute)) {
             return new Error($"there is nothing called '{condition.Subject}' to test.");
         }
 
-        Result<Func<string, bool>> test = condition.Op switch {
+        Result<ValueTest> test = condition.Op switch {
             ConditionOperator.Empty or ConditionOperator.NotEmpty => condition.Value is null or { ValueKind: JsonValueKind.Null }
-                ? (Func<string, bool>)(value => value.Length > 0)
+                ? new NotEmptyTest()
                 : new Error($"'{condition.Subject}' is tested for being empty, so it takes no value."),
             ConditionOperator.Eq => OneOf(attribute, condition.Subject, [condition.Value]),
             ConditionOperator.In => condition.Value is { ValueKind: JsonValueKind.Array } list && list.GetArrayLength() > 0
@@ -80,12 +78,12 @@ public sealed class RuleCompiler(RadioCatalog catalog) {
         };
 
         return test.IsSuccess
-            ? new CompiledCondition(condition.Subject, attribute, test.Value, condition.Negate ^ (condition.Op == ConditionOperator.Empty))
+            ? new ValueCondition(condition.Subject, attribute, test.Value, condition.Negate ^ (condition.Op == ConditionOperator.Empty))
             : test.Error;
     }
 
     /// <summary>Compares in the canonical spelling, so that a short UUID finds its long form.</summary>
-    private static Result<Func<string, bool>> OneOf(AttributeDefinition? attribute, string subject, IEnumerable<JsonElement?> values) {
+    private static Result<ValueTest> OneOf(AttributeDefinition? attribute, string subject, IEnumerable<JsonElement?> values) {
         HashSet<string> wanted = new(IsText(attribute) ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (JsonElement? value in values) {
             string? text = Text(value);
@@ -100,10 +98,10 @@ public sealed class RuleCompiler(RadioCatalog catalog) {
             wanted.Add(text);
         }
 
-        return (Func<string, bool>)wanted.Contains;
+        return new OneOfTest(wanted);
     }
 
-    private static Result<Func<string, bool>> Between(AttributeDefinition? attribute, RuleCondition condition) {
+    private static Result<ValueTest> Between(AttributeDefinition? attribute, RuleCondition condition) {
         if (!IsNumeric(attribute)) {
             return new Error($"'{condition.Subject}' isn't a number, so it has no range.");
         }
@@ -115,12 +113,10 @@ public sealed class RuleCompiler(RadioCatalog catalog) {
 
         double minimum = range[0].ValueKind == JsonValueKind.Null ? double.NegativeInfinity : range[0].GetDouble();
         double maximum = range[1].ValueKind == JsonValueKind.Null ? double.PositiveInfinity : range[1].GetDouble();
-        return (Func<string, bool>)(value =>
-            double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double number)
-            && number >= minimum && number <= maximum);
+        return new RangeTest(minimum, maximum);
     }
 
-    private static Result<Func<string, bool>> TextTest(AttributeDefinition? attribute, RuleCondition condition) {
+    private static Result<ValueTest> TextTest(AttributeDefinition? attribute, RuleCondition condition) {
         if (condition.Value is not { ValueKind: JsonValueKind.String } value || value.GetString() is not { Length: > 0 } text) {
             return new Error($"'{condition.Subject}' needs a text to look for.");
         }
@@ -131,24 +127,20 @@ public sealed class RuleCompiler(RadioCatalog catalog) {
 
         if (condition.Op == ConditionOperator.Regex) {
             try {
-                // Names are chosen by strangers and patterns come from files. This engine takes linear time whatever
-                // the two are, so neither can make an import hang.
-                return (Func<string, bool>)new Regex(text, RegexOptions.NonBacktracking | RegexOptions.CultureInvariant).IsMatch;
+                return new PatternTest(text);
             } catch (Exception e) when (e is ArgumentException or NotSupportedException) {
                 return new Error($"the pattern for '{condition.Subject}' can't be used. {e.Message}");
             }
         }
 
-        return condition.Op == ConditionOperator.Prefix
-            ? (Func<string, bool>)(candidate => candidate.StartsWith(text, StringComparison.OrdinalIgnoreCase))
-            : (Func<string, bool>)(candidate => candidate.Contains(text, StringComparison.OrdinalIgnoreCase));
+        return condition.Op == ConditionOperator.Prefix ? new PrefixTest(text) : new ContainsTest(text);
     }
 }
 
-public sealed record CompiledCondition(string Subject, AttributeDefinition? Attribute, Func<string, bool> Test, bool Negate) {
-    public bool Holds(IReadOnlyList<string> values) => values.Any(Test) != Negate;
-}
+/// <param name="When">What must hold.</param>
+public sealed record CompiledRule(long Id, Rule Rule, RadioTypeCode? Scope, Condition When) {
+    /// <summary>Whether it rests on what the capturing app took the device for.</summary>
+    internal bool IsReported { get; } = Evidence.Of(Rule.When).Contains(EvidenceKind.Reported);
 
-public sealed record CompiledRule(long Id, Rule Rule, RadioTypeCode? Scope, IReadOnlyList<CompiledCondition> Conditions) {
     public bool Covers(RadioTypeCode type) => Scope is null || type == Scope || type.IsDescendantOf(Scope);
 }

@@ -15,7 +15,7 @@ public sealed class DeviceIdentifier {
     private readonly Dictionary<RadioTypeCode, Dictionary<string, AttributeDefinition>> _attributes;
 
     /// <summary>What each rule says about a device. The position is the rule's id.</summary>
-    private readonly DeviceMatch[] _matches;
+    private readonly (Rule Rule, RuleCategory Category)[] _known;
 
     private readonly RuleSet _rules;
 
@@ -33,10 +33,10 @@ public sealed class DeviceIdentifier {
         RulePack[] ordered = [.. packs];
         Dictionary<string, RuleCategory> categories =
             ordered.SelectMany(p => p.Categories).DistinctBy(c => c.Code).ToDictionary(c => c.Code);
-        _matches = [.. ordered.SelectMany(p => p.Rules).Select(r => new DeviceMatch(r, categories[r.Category]))];
+        _known = [.. ordered.SelectMany(p => p.Rules).Select(r => (r, categories[r.Category]))];
 
         RuleCompiler compiler = new(catalog);
-        _rules = new RuleSet(_matches.Select((match, id) => Compile(id, match.Rule)), VendorDirectory.From(registries));
+        _rules = new RuleSet(_known.Select((known, id) => Compile(id, known.Rule)), VendorDirectory.From(registries));
 
         CompiledRule Compile(int id, Rule rule) {
             Result<CompiledRule> compiled = compiler.Compile(id, rule);
@@ -69,7 +69,7 @@ public sealed class DeviceIdentifier {
             ? identity.Identifier
             : string.Empty;
         DeviceFacts facts = new(0, type, identifier, (values ?? []).ToLookup(v => v.Key, v => AttributeValue.Normalize(Find(v.Key), v.Value)));
-        return [.. _rules.Classify(facts).RuleIds.Select(id => _matches[id])];
+        return [.. _rules.Classify(facts).Hits.Select(h => new DeviceMatch(_known[h.RuleId].Rule, _known[h.RuleId].Category, h.Basis))];
 
         AttributeDefinition Find(string key) => attributes.GetValueOrDefault(key)
             ?? throw new ArgumentException($"The radio type '{radioType}' has no attribute '{key}'.", nameof(values));

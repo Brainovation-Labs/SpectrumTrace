@@ -7,7 +7,7 @@ SpectrumTrace is a set of .NET libraries for working with wireless surveys ("war
 
 It has no user interface, keeps no database and makes no network requests, so any .NET 10 program can use it: a desktop app, a web service or a script.
 
-**Status:** version 0.3.0, an early version. Its public interface can still change.
+**Status:** version 0.4.0, an early version. Its public interface can still change.
 
 ## Contents
 
@@ -86,7 +86,7 @@ foreach (DeviceMatch match in identifier.Identify("wifi", "a0:00:01:00:00:01", [
 It prints:
 
 ```
-Flock Safety license plate reader: Police and public safety, confidence 0.85, based on Name
+Flock Safety license plate reader: Flock cameras, confidence 0.85, based on Name
 ```
 
 This device is recognized by its name. Most manufacturers are recognized by address, which needs a list that you supply: see [Address and company lists](#address-and-company-lists).
@@ -109,43 +109,55 @@ It returns a list of `DeviceMatch`, the headline first. **An empty list means th
 | `Category` | The group it belongs to, with `Code`, `Name`, `Lane` and `Color` |
 | `Confidence` | From 0 to 1. The rule author's estimate, not a measured hit rate. |
 | `Evidence` | What the finding rests on: `AddressBlock`, `BluetoothCompany`, `BluetoothService`, `Name`, `Reported` or `Other` |
+| `Basis` | The device's own values that the rule went by, for each subject it looked at |
 | `Rule` | The rule itself, including its notes |
 
 **Names must come from the catalog.** An unknown radio type or attribute throws an `ArgumentException`, because it would otherwise look like an unremarkable device.
 
 **Create one `DeviceIdentifier` and keep it.** It compiles all rules when it is created.
 
-A program that keeps its rules in a database can use `RuleCompiler`, `RuleSet` and `VendorDirectory` directly. `RuleSet.AttributeKeys` then says which attributes the rules need, so that nothing else has to be loaded.
+A program that keeps its rules in a database can use `RuleCompiler`, `RuleSet` and `VendorDirectory` directly. `RuleSet.AttributeKeys` then says which attributes the rules need, so that nothing else has to be loaded. `RuleSet.Classify` also returns what exclusions took away (`Excluded`) and which exclusions did it (`Exclusions`).
 
 ### The starter rules
 
-The library comes with 151 rules in 14 categories:
+The library comes with 152 rules in 21 categories:
 
 | Category | Code | Lane | Rules |
 |---|---|---|---|
-| Cameras and doorbells | `camera` | Surveillance | 59 |
-| Police and public safety | `public_safety` | Surveillance | 16 |
+| Flock cameras | `flock_camera` | Surveillance | 5 |
+| CCTV cameras | `cctv_camera` | Surveillance | 19 |
+| Home cameras and doorbells | `home_camera` | Surveillance | 38 |
+| Police cameras | `police_camera` | Surveillance | 9 |
 | Drones | `drone` | Surveillance | 10 |
-| Item trackers | `tracker` | Tracking | 13 |
-| Security testing tools | `security_tool` | Attack | 7 |
-| Business network equipment | `network_equipment` | Infrastructure | 8 |
+| Action cameras | `action_camera` | Surveillance | 3 |
+| Smart glasses | `smart_glasses` | Surveillance | 5 |
+| Gunshot sensors | `gunshot_sensor` | Surveillance | 2 |
+| Fleet cameras and trackers | `fleet` | Surveillance | 10 |
+| RF and attack tools | `rf_tool` | Attack | 4 |
+| Wi-Fi attack platforms | `wifi_attack` | Attack | 2 |
+| Wardriving rigs | `wardriving` | Attack | 1 |
+| Trackers | `tracker` | Tracking | 13 |
+| Police and two-way radios | `police_radio` | Other | 3 |
 | Vehicles | `vehicle` | Consumer | 1 |
-| Phone hotspots | `hotspot` | Consumer | 2 |
+| Health devices | `health` | Consumer | 6 |
 | Watches and fitness | `wearable` | Consumer | 3 |
-| Home devices and printers | `home` | Consumer | 3 |
-| Camera glasses | `camera_glasses` | Surveillance | 5 |
-| Fleet trackers and dashcams | `fleet` | Surveillance | 10 |
-| Medical devices | `medical` | Consumer | 6 |
-| Mesh and two-way radios | `mesh_radio` | Other | 8 |
+| Mesh radios | `mesh_radio` | Other | 5 |
+| Access points and network equipment | `access_point` | Infrastructure | 8 |
+| Hotspots | `hotspot` | Consumer | 2 |
+| Home devices | `home_device` | Consumer | 3 |
 
 Two of the drone rules are exclusions: they keep DJI's Osmo cameras from being taken for drones.
+
+The pack names 11 more categories that have **no rules yet**: `alpr_camera`, `covert_camera`, `deauther`, `intercept`, `retail_beacon`, `police_radar`, `ems_medical`, `train`, `vehicle_security`, `adult`, `cell_tower`. A program can show them, and your own packs can fill them, but nothing is ever found in them until then.
+
+Which brand belongs to which camera category is this project's own judgment. Several makers sell to homes and to businesses alike.
 
 What the rules look at decides what you must supply. A rule can use more than one of these:
 
 | Rules | Look at | You supply |
 |---|---|---|
 | 55 | Who registered the address block | The IEEE's list MA-L |
-| 48 | What the capturing app took the device for | `reported_maker` or `reported_category`, for example from a Wardrive Go backup |
+| 49 | What the capturing app took the device for | `reported_maker` or `reported_category`, for example from a Wardrive Go backup |
 | 20 | The company number in Bluetooth messages | `bluetooth.manufacturer_company_id` |
 | 21 | The name of a network or device | `wifi.ssid` or `bluetooth.name` |
 | 8 | A Bluetooth LE service | `bluetooth.ble.service_uuid` |
@@ -256,6 +268,8 @@ A pack with a mistake is refused as a whole, and the message says what is wrong.
 | `notes` | No | For people |
 
 Between rules of equal priority, the higher confidence comes first, and then the order of the packs and rules.
+
+**Rules that look at `reported.maker` or `reported.category` come after all others, whatever their priority.** Nobody can check what the capturing app went by, so its verdict never hides a finding of the rules themselves.
 
 A pack can also state its `license` and `source`. A category has a `code`, a `name`, a `lane` and, if you like, a `color` such as `#1F63C6`. The lanes are `surveillance`, `tracking`, `attack`, `infrastructure`, `consumer` and `other`. Packs share categories by code, and the first pack to bring one decides on its name, lane and color.
 
@@ -799,7 +813,7 @@ Warnings count as errors. Package versions are locked. The workflow in `.github/
 2. Add an object of it to `BuiltInCatalog`, below its parent in `Catalog`. Mark it as experimental until it has been checked against a real capture.
 3. Name the source of each fact in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-**To change the starter rules,** edit `starter-rules.json` and raise its `version`. Only use facts whose source you can name, and add the source to [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Don't copy from GPL-licensed projects: the notices explain why.
+**To change the starter rules,** edit `starter-rules.json` and raise its `version`. Give every new rule a device that it applies to and a near miss in `tests/SpectrumTrace.Identification.Tests/rule-fixtures.json`; a test insists on both. Only use facts whose source you can name, and add the source to [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Don't copy from GPL-licensed projects: the notices explain why.
 
 ## License and notices
 

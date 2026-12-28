@@ -17,7 +17,7 @@ public sealed class DeviceIdentifierTests {
         DeviceMatch match = Assert.Single(Starter.Identify("wifi", "02:00:00:00:00:01", [new("wifi.ssid", "Flock-A1B2C3")]));
 
         Assert.Equal("Flock Safety license plate reader", match.Label);
-        Assert.Equal("public_safety", match.Category.Code);
+        Assert.Equal("flock_camera", match.Category.Code);
         Assert.Equal([EvidenceKind.Name], match.Evidence);
         Assert.InRange(match.Confidence, 0.5, 1);
     }
@@ -99,7 +99,7 @@ public sealed class DeviceIdentifierTests {
         DeviceIdentifier both = new(BuiltInCatalog.Catalog, [starter, neighbor], []);
 
         RuleCategory category = Assert.Single(both.Identify("wifi", null, [new("wifi.ssid", "Lobby")])).Category;
-        Assert.Equal(("Phone hotspots", CategoryLane.Consumer), (category.Name, category.Lane));
+        Assert.Equal(("Hotspots", CategoryLane.Consumer), (category.Name, category.Lane));
 
         KeyValuePair<string, string>[] kim = [new("wifi.ssid", "Kim's iPhone")];
         Assert.Equal("iPhone hotspot", Assert.Single(Starter.Identify("wifi", "02:00:00:00:00:03", kim)).Label);
