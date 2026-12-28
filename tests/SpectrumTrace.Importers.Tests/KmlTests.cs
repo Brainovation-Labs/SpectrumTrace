@@ -37,6 +37,21 @@ public sealed class KmlTests : IDisposable {
         Assert.Equal(("wigle_app_export", true, false), (record.Layout, record.IsChannelDerived, record.LacksOffset));
     }
 
+    [Fact]
+    public void An_export_of_the_wigle_app_gives_services_and_roaming_partners_as_written() {
+        const string Services = "0000feed-0000-1000-8000-00805f9b34fb 0000fd5a-0000-1000-8000-00805f9b34fb";
+        string bluetooth = App.Replace("Type: WIFI", $"ManufacturerId: 76\nService: {Services}\nType: BLE", StringComparison.Ordinal);
+        string wifi = App.Replace("Type: WIFI", "RoamingCOIs: 5A03BA0000\nType: WIFI", StringComparison.Ordinal);
+        string without = App.Replace("Type: WIFI", "ManufacturerId: 0\nService: \nType: BLE", StringComparison.Ordinal);
+
+        (_, List<SourceRecord> records, _) = TestFolder.Read(_folder.Text(Kml(bluetooth + wifi + without)));
+
+        Assert.Contains(new SourceField("service", Services), records[0].Fields);
+        Assert.Contains(new SourceField("manufacturer_id", "76"), records[0].Fields);
+        Assert.Contains(new SourceField("rcois", "5A03BA0000"), records[1].Fields);
+        Assert.DoesNotContain(records[2].Fields, f => f.Name is "service" or "rcois" or "manufacturer_id");
+    }
+
     /// <summary>The WiGLE app says that its files are UTF-8, but they aren't.</summary>
     [Fact]
     public void Characters_that_are_latin_instead_of_utf8_are_kept() {

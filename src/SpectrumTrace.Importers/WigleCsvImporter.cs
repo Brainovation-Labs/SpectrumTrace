@@ -127,9 +127,14 @@ internal sealed class WigleCsvImporter : ICaptureImporter {
             string address = Get(_at.Address);
             WifiTuning tuning = WigleRadio.Tuning(type, Integer(Get(_at.Frequency)), Integer(Get(_at.Channel)));
 
-            // Wardrive Go also lists clients, which have no security to report. If it knows the brand, it writes that in
-            // place of a network name. Leaving out the name also keeps the device from counting as a hidden network.
-            bool isLabel = _isWardriveGo && WigleRadio.IsWifi(type) && Get(_at.Security).Length == 0 && WardriveGoLabels.Contains(Get(_at.Name));
+            // Wardrive Go also lists clients and Bluetooth devices, which have no security to report. If it knows the brand,
+            // it writes that in place of a name. Leaving out the name also keeps a client from counting as a hidden network.
+            bool isBrand = _isWardriveGo && !WigleRadio.IsCellular(type) && WardriveGoLabels.Contains(Get(_at.Name));
+            bool isLabel = isBrand && Get(_at.Security).Length == 0;
+            if (isBrand && !isLabel) {
+                _notes["brands_kept_as_names"] = _notes.GetValueOrDefault("brands_kept_as_names") + 1;
+            }
+
             List<SourceField> named = new(_at.Others.Length + 3);
             foreach (int i in _at.Others) {
                 if (i < fields.Count) {

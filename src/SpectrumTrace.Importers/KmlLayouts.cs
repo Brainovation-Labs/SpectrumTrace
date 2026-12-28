@@ -93,7 +93,8 @@ internal sealed class WigleAppLayout : KmlLayout {
         return Describe(
             placemark, placemark.Field("type") ?? string.Empty, placemark.Field("networkid"), SourceText.Whole(placemark.Field("frequency")),
             placemark.Name, ("capabilities", placemark.Field("capabilities")),
-            ("manufacturer_id", manufacturer is null or 0 ? null : manufacturer.Value.ToString(CultureInfo.InvariantCulture))).At(time) with {
+            ("manufacturer_id", manufacturer is null or 0 ? null : manufacturer.Value.ToString(CultureInfo.InvariantCulture)),
+            ("service", placemark.Field("service")), ("rcois", placemark.Field("roamingcois"))).At(time) with {
             Signal = SourceText.Whole(placemark.Field("signal")) is { } signal and not 0 ? signal : null, // 0 stands for "none".
         };
     }

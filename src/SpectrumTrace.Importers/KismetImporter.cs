@@ -58,7 +58,7 @@ internal sealed class KismetImporter : ICaptureImporter {
             }
         }
 
-        public IEnumerable<SourceRecord> Read() => ReadPackets().Concat(ReadDevices());
+        public IEnumerable<SourceRecord> Read() => ReadPackets().Concat(ReadDevices()).Concat(CountTheRest());
 
         public IReadOnlyDictionary<string, string> DescribeSession(string session) => !database.HasTables("datasources") ? [] : database
             .Query("SELECT uuid, typestring, name, interface FROM datasources")
@@ -112,6 +112,12 @@ internal sealed class KismetImporter : ICaptureImporter {
         }
 
         public void Dispose() => database.Dispose();
+
+        /// <summary>Adds no records, only notes.</summary>
+        private IEnumerable<SourceRecord> CountTheRest() {
+            database.CountUnreadTables(_notes, "KISMET", "packets", "devices", "datasources", "data");
+            yield break;
+        }
 
         private static int? NonZero(double? value) => value is null or 0 ? null : (int)Math.Round(value.Value);
 

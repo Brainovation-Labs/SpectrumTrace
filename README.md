@@ -7,7 +7,7 @@ SpectrumTrace is a set of .NET libraries for working with wireless surveys ("war
 
 It has no user interface, keeps no database and makes no network requests, so any .NET 10 program can use it: a desktop app, a web service or a script.
 
-**Status:** version 0.2.0, an early version. Its public interface can still change.
+**Status:** version 0.3.0, an early version. Its public interface can still change.
 
 ## Contents
 
@@ -294,8 +294,8 @@ A pack can also state its `license` and `source`. A category has a `code`, a `na
 | WiGLE CSV | `wigle_csv` | One per sighting | Tested |
 | WiGLE app, database backup | `wigle_sqlite` | One per sighting, a summary per network without a sighting, then the phone's route | Tested |
 | Wardrive Go CSV | `wardrive_go_csv` | One per sighting | Tested |
-| Wardrive Go, database from a backup | `wardrive_go_sqlite` | One per logged sighting, a summary per device, then a summary per cell tower | Tested |
-| Wardrive Go, aircraft (JSON) | `wardrive_go_aircraft` | A summary per aircraft | Tested |
+| Wardrive Go, database from a backup | `wardrive_go_sqlite` | One per logged sighting, a summary per device, a summary per cell tower, then a summary per aircraft | Tested |
+| Wardrive Go, aircraft (JSON) | `wardrive_go_aircraft` | A summary per aircraft, [without a time](#wardrive-go) | Tested |
 | Kismet database (`.kismet`) | `kismet_db` | One per packet that names its sender, then a summary per device | Tested |
 | Kismet XML (`.netxml`, `.xml`) | `kismet_netxml` | A summary per network and per client | Tested, positions only with simulated ones |
 | Kismet CSV (`.kismet.csv`, `.csv`) | `kismet_csv` | A summary per network | Tested, positions only with simulated ones |
@@ -347,10 +347,10 @@ foreach ((string note, long count) in reader.Notes) {
 - **Records come one at a time,** so the file is never loaded as a whole. The one exception is the small aircraft list. Call `Read` once per reader, and open the file again for another pass.
 - **The order is always the same** for the same file and options, and so is each record's `Key`. An interrupted import can therefore continue where it stopped.
 - **A bad line doesn't end the import.** It becomes a record with a `Problem` and, for text files, its original text in `Raw`. airodump-ng's CSV files can contain network passwords; those are never read, and `Raw` leaves them out.
-- **`Notes` count what didn't become a record,** such as frames without a sender, and what is worth knowing about those that did. They are complete once `Read` has ended.
+- **`Notes` count what didn't become a record,** such as frames without a sender, and what is worth knowing about those that did. They are complete once `Read` has ended. For databases, `not_read:` and the name of a table counts the rows of each table that isn't read, such as `not_read:pmkids`.
 - **`Details`** says what the file tells about itself, such as `format_version` or `kismet_version`. For databases and CSV files it is there from the start, for the others once `Read` has ended.
 - **`ReadDevices`** gives only the summaries of a Kismet database, for programs that want the names of the devices before their packets. It can be called before `Read`. For other formats it gives nothing.
-- **`PrivacyZones`** lists the zones that are switched on in a Wardrive Go backup. The records aren't filtered by them: the backup contains sightings in those zones, and it is up to your program to leave them out.
+- **`PrivacyZones`** lists the zones that are switched on in a Wardrive Go backup. The records aren't filtered by them: the backup contains sightings in those zones, and it is up to your program to leave them out. The note `privacy_zones_switched_off` counts the others, and `privacy_zones_unreadable` those that are switched on but lack a usable position or radius: what lies in them can't be told.
 - **`DescribeSession`** says what the file knows about a record's `Session`, such as the phone or the receiver.
 
 ### What a record holds
@@ -407,6 +407,12 @@ airodump-ng also writes a packet capture with UTC times. If that file is still i
 - A time that never occurred, because the clocks were set forward, is moved forward by as much. `ClockShift` is then `Skipped`.
 - KML files of unknown programs can also have local times. Without a time zone their records have no `ObservedAt`, and `TimeIssue` is `TimeZoneUnknown`.
 
+### Wardrive Go
+
+- **Brands.** When the app recognizes a device without a name, it writes the brand where the name belongs. The readers put it in the field `notable_maker` instead of the name. A backup marks these devices, and its records have the original in `written_name`. A CSV file doesn't mark them, so there a known brand counts as a label if the row has no security. Networks with security can really be called "Nest": they keep the name, and `brands_kept_as_names` counts their rows.
+- **Aircraft** in a backup have the times when they were first and last heard, and their own last position and altitude.
+- **The aircraft list in JSON has no usable times.** Its `seen` should count the seconds back from `now`, the time of the file. The app counts them from the last aircraft it heard instead, which can be weeks earlier; a comparison of two exports with the app's database showed this. Records have no `ObservedAt`, `TimeIssue` is `Relative`, and the field `seen` keeps the number. Read the times from a backup.
+
 ### airodump-ng and Kismet's text files
 
 - The log repeats the last reading of a device many times a second. All of them are returned.
@@ -430,7 +436,7 @@ airodump-ng also writes a packet capture with UTC times. If that file is still i
 
 | Layout | Records |
 |---|---|
-| Export of the WiGLE app | A summary per device: the strongest signal, but the last time and position |
+| Export of the WiGLE app | A summary per device: the strongest signal, but the last time and position. With Bluetooth services (`service`) and roaming partners (`rcois`) where the app recorded them |
 | Download from WiGLE.net | A summary per device. The position is WiGLE's estimate of where the **transmitter** is. |
 | WiGLE site survey | One per sighting |
 | Any other program | Placemarks that give a hardware address under a usual name, such as `BSSID` or `MAC`. If no device occurs twice, they count as summaries. |

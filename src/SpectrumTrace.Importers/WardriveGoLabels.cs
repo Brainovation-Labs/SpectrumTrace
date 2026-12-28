@@ -2,7 +2,9 @@ namespace SpectrumTrace.Importers;
 
 /// <summary>
 /// When Wardrive Go recognizes a device that has no name of its own, it writes the brand where the name belongs. These
-/// are the brands seen in real backups. A backup says which devices it applies to; a CSV file leaves it to us.
+/// are the brands seen in real backups. A backup says which devices it applies to; a CSV file leaves it to us. There, a
+/// row without security settles it: in real exports, 864 of 865 such devices that a backup also lists were labels, while
+/// 16 of 52 networks with security were not marked and so really had that name.
 /// </summary>
 internal static class WardriveGoLabels {
     private static readonly HashSet<string> Brands = new(StringComparer.Ordinal) {

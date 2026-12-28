@@ -33,7 +33,7 @@ internal sealed class WigleDatabaseImporter : ICaptureImporter {
 
         public IReadOnlyDictionary<string, string> DescribeSession(string session) => new Dictionary<string, string>();
 
-        public IEnumerable<SourceRecord> Read() => ReadSightings().Concat(ReadNetworks()).Concat(ReadRoute());
+        public IEnumerable<SourceRecord> Read() => ReadSightings().Concat(ReadNetworks()).Concat(ReadRoute()).Concat(CountTheRest());
 
         public void Dispose() => database.Dispose();
 
@@ -117,6 +117,12 @@ internal sealed class WigleDatabaseImporter : ICaptureImporter {
                     Longitude = row.Real(isBestKnown ? 12 : 14),
                 }).At(row.Time(9));
             }
+        }
+
+        /// <summary>Adds no records, only notes.</summary>
+        private IEnumerable<SourceRecord> CountTheRest() {
+            database.CountUnreadTables(_notes, "location", "network", "route");
+            yield break;
         }
 
         private IEnumerable<SourceRecord> ReadRoute() {

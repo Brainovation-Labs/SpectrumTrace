@@ -135,6 +135,9 @@ public sealed class WardriveGoTests : IDisposable {
             """
             CREATE TABLE privacy_zones (label TEXT, lat REAL, lng REAL, radius_m REAL, enabled INT);
             CREATE TABLE blocked_devices (bssid TEXT);
+            CREATE TABLE "odd"" name" (a INT);
+            CREATE TABLE empty (a INT);
+            INSERT INTO "odd"" name" VALUES (1), (2);
             INSERT INTO privacy_zones VALUES ('Home', 60, 20, 100, 1), ('Old home', 10, 20, 100, 0);
             INSERT INTO blocked_devices VALUES ('02:00:00:00:00:AA');
             INSERT INTO observations VALUES
@@ -152,6 +155,7 @@ public sealed class WardriveGoTests : IDisposable {
         Assert.Equal(2, notes["sightings_in_privacy_zones"]); // At 60° north a degree of longitude is half as wide.
         Assert.Equal(1, notes["privacy_zones_switched_off"]);
         Assert.Equal(4, notes["sightings_of_blocked_devices"]);
+        Assert.Equal([("not_read:blocked_devices", 1), ("not_read:odd\" name", 2)], notes.Where(n => n.Key.StartsWith("not_read:", StringComparison.Ordinal)).Select(n => (n.Key, n.Value)));
     }
 
     [Fact]
@@ -183,6 +187,50 @@ public sealed class WardriveGoTests : IDisposable {
 
         Assert.Equal([(null, null), (60.0, null), (60.0, 20.0)], records.Select(r => (r.Latitude, r.Longitude)));
         Assert.Equal(1, notes["sightings_in_privacy_zones"]);
+        Assert.Equal(3, notes["privacy_zones_unreadable"]);
+    }
+
+    [Theory]
+    [InlineData("60, 20, 100, 1", 1, 0, 0)]
+    [InlineData("60, 20, 100, NULL", 1, 0, 0)]
+    [InlineData("60, 20, 100, 0", 0, 1, 0)]
+    [InlineData("NULL, 20, 100, 0", 0, 1, 0)]
+    [InlineData("91, 20, 100, 1", 0, 0, 1)]
+    [InlineData("60, 181, 100, 1", 0, 0, 1)]
+    [InlineData("60, 20, 0, 1", 0, 0, 1)]
+    [InlineData("'x', 20, 100, 1", 0, 0, 1)]
+    [InlineData("NULL, 20, 100, NULL", 0, 0, 1)]
+    public void Every_privacy_zone_is_usable_or_switched_off_or_counted_as_unreadable(string zone, int usable, int off, int unreadable) {
+        string file = _folder.Database(Schema +
+            $"CREATE TABLE privacy_zones (label TEXT, lat REAL, lng REAL, radius_m REAL, enabled INT); INSERT INTO privacy_zones VALUES ('A', {zone});");
+        using ICaptureReader reader = new WardriveGoDatabaseImporter().Open(file, new ImportOptions());
+
+        Assert.Empty(reader.Read());
+        Assert.Equal((usable, off, unreadable),
+            (reader.PrivacyZones.Count, reader.Notes["privacy_zones_switched_off"], reader.Notes["privacy_zones_unreadable"]));
+    }
+
+    [Fact]
+    public void Aircraft_follow_the_devices_with_their_own_positions() {
+        (List<SourceRecord> records, _) = Read(
+            """
+            CREATE TABLE flights (icao TEXT PRIMARY KEY, flight TEXT, cat TEXT, reason TEXT, squawk TEXT, lat REAL, lng REAL, alt INTEGER,
+                first_seen INTEGER, last_seen INTEGER, sightings INTEGER);
+            INSERT INTO flights VALUES
+                ('abc123', 'TEST1  ', 'MILITARY', 'made up', '1200', 12.5, -45.25, 10000, 1772366400000, 1772366460000, 4),
+                ('abc124', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1772366400000, 1772366400000, 1);
+            """);
+
+        Assert.Equal(["F1", "F2"], records.Select(r => r.Key));
+        SourceRecord aircraft = records[0];
+        Assert.Equal(("AIRCRAFT", "abc123", PositionSubject.Transmitter, ObservationKind.SourceSummary),
+            (aircraft.RadioType, aircraft.Identifier, aircraft.PositionOf, aircraft.Kind));
+        Assert.Equal((new Instant(1772366400000), new Instant(1772366460000), 4), (aircraft.ObservedAt, aircraft.WindowEnd, aircraft.PacketCount));
+        Assert.Equal((12.5, -45.25), (aircraft.Latitude, aircraft.Longitude));
+        Assert.Equal(3048, aircraft.AltitudeMeters!.Value, 6);
+        Assert.Equal([new("flight", "TEST1"), new("squawk", "1200"), new("notable_category", "MILITARY"), new("notable_reason", "made up")], aircraft.Fields);
+        Assert.Equal((null, null, null), (records[1].Latitude, records[1].AltitudeMeters, records[1].Signal));
+        Assert.Empty(records[1].Fields);
     }
 
     [Fact]

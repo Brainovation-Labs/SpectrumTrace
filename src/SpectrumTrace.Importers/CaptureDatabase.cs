@@ -40,6 +40,24 @@ internal sealed class CaptureDatabase : IDisposable {
         return command.ExecuteScalar() as long? ?? 0;
     }
 
+    /// <summary>Notes how many rows each other table has, as <c>not_read:</c> and its name, so that nothing is passed over in silence.</summary>
+    /// <param name="notes">Receives a number for every table that isn't empty.</param>
+    /// <param name="read">The tables that are read or have a note of their own.</param>
+    public void CountUnreadTables(Dictionary<string, long> notes, params string[] read) {
+        // SQLite's own tables hold nothing of the capture, and neither do Android's.
+        const string sql =
+            """
+            SELECT name FROM sqlite_master
+            WHERE type = 'table' AND rootpage > 0 AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT IN ('android_metadata', 'room_master_table')
+            ORDER BY name
+            """;
+        foreach (string table in Query(sql).Select(row => row.Text(0)).Except(read, StringComparer.OrdinalIgnoreCase).ToList()) {
+            if (Scalar($"SELECT count(*) FROM \"{table.Replace("\"", "\"\"", StringComparison.Ordinal)}\"") is > 0 and long rows) {
+                notes[$"not_read:{table}"] = rows;
+            }
+        }
+    }
+
     /// <summary>Reads rows one at a time. Damage found on the way becomes an error the user can understand.</summary>
     public IEnumerable<SqliteDataReader> Query(string sql) {
         using SqliteCommand command = Command(sql, []);
@@ -61,7 +79,7 @@ internal sealed class CaptureDatabase : IDisposable {
 
     private SqliteCommand Command(string sql, (string Name, object Value)[] parameters) {
         SqliteCommand command = _connection.CreateCommand();
-#pragma warning disable CA2100 // The text is always one of our own constants.
+#pragma warning disable CA2100 // The text is always one of our own constants, but for the quoted name of a table.
         command.CommandText = sql;
 #pragma warning restore CA2100
         foreach ((string name, object value) in parameters) {

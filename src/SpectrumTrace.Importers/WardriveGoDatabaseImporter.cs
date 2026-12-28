@@ -8,7 +8,8 @@ namespace SpectrumTrace.Importers;
 /// <summary>
 /// Reads the database inside a Wardrive Go backup. The app writes every sighting to a log, which is also what its CSV
 /// exports are made from, and later deletes the oldest ones. After the log comes one summary per device, because for
-/// most devices that is all that is left, and then the cell towers that only the app's list of towers has.
+/// most devices that is all that is left, then the cell towers that only the app's list of towers has, and then the
+/// aircraft.
 /// </summary>
 internal sealed class WardriveGoDatabaseImporter : ICaptureImporter {
     public string ParserKey => "wardrive_go_sqlite";
@@ -18,7 +19,15 @@ internal sealed class WardriveGoDatabaseImporter : ICaptureImporter {
     private sealed class Reader(CaptureDatabase database) : ICaptureReader {
         private const string DeviceListSession = "devices";
         private const string TowerListSession = "towers";
+        private const string AircraftListSession = "aircraft";
         private const string RunPrefix = "run ";
+        private const double MetersPerFoot = 0.3048;
+
+        /// <summary>What a zone needs to be of any use. One that isn't clearly switched off counts as switched on.</summary>
+        private const string IsReadable = "(typeof(lat) IN ('real', 'integer') AND abs(lat) <= 90 AND typeof(lng) IN ('real', 'integer')"
+            + " AND abs(lng) <= 180 AND typeof(radius_m) IN ('real', 'integer') AND radius_m > 0)";
+
+        private const string IsSwitchedOn = "enabled IS NOT 0";
 
         /// <summary>
         /// The part of every query that <see cref="Describe"/> reads. Not every version of the app marks the devices it
@@ -52,7 +61,7 @@ internal sealed class WardriveGoDatabaseImporter : ICaptureImporter {
         /// <summary>The ones that are switched on, because the others don't affect the app's own exports either.</summary>
         public IReadOnlyList<SourcePrivacyZone> PrivacyZones => _privacyZones ??= ReadPrivacyZones();
 
-        public IEnumerable<SourceRecord> Read() => ReadLog().Concat(ReadDeviceList()).Concat(ReadTowers()).Concat(CountTheRest());
+        public IEnumerable<SourceRecord> Read() => ReadLog().Concat(ReadDeviceList()).Concat(ReadTowers()).Concat(ReadAircraft()).Concat(CountTheRest());
 
         public IReadOnlyDictionary<string, string> DescribeSession(string session) => session.StartsWith(RunPrefix, StringComparison.Ordinal)
             ? new Dictionary<string, string> { ["run"] = session[RunPrefix.Length..] }
@@ -169,6 +178,47 @@ internal sealed class WardriveGoDatabaseImporter : ICaptureImporter {
         }
 
         /// <summary>
+        /// Aircraft that broadcast who and where they are. The position and altitude are the last ones the aircraft gave,
+        /// and there is no signal.
+        /// </summary>
+        private IEnumerable<SourceRecord> ReadAircraft() {
+            if (!database.HasColumn("flights", "icao")) {
+                yield break;
+            }
+
+            string Optional(string column) => database.ColumnOrNull("flights", "f", column);
+
+            string sql =
+                $"""
+                SELECT f.rowid, f.icao, {Optional("first_seen")}, {Optional("last_seen")}, {Optional("lat")}, {Optional("lng")}, {Optional("alt")},
+                       {Optional("sightings")}, {Optional("flight")}, {Optional("squawk")}, {Optional("cat")}, {Optional("reason")}
+                FROM flights f ORDER BY f.rowid
+                """;
+            foreach (SqliteDataReader row in database.Query(sql)) {
+                List<SourceField> fields = [];
+                fields.AddText("flight", row.Text(8).Trim());
+                fields.AddText("squawk", row.Text(9));
+                fields.AddText("notable_category", row.Text(10));
+                fields.AddText("notable_reason", row.Text(11));
+                string address = row.Text(1);
+                yield return new SourceRecord {
+                    Key = $"F{row.GetInt64(0)}",
+                    RadioType = "AIRCRAFT",
+                    Identifier = address,
+                    Kind = ObservationKind.SourceSummary,
+                    Session = AircraftListSession,
+                    WindowEnd = row.Time(3).At,
+                    Latitude = row.Real(4),
+                    Longitude = row.Real(5),
+                    PositionOf = PositionSubject.Transmitter,
+                    AltitudeMeters = row.Real(6) * MetersPerFoot,
+                    PacketCount = row.Whole(7),
+                    Fields = fields,
+                }.At(row.Time(2));
+            }
+        }
+
+        /// <summary>
         /// Whether the app took the device for something in particular, such as a camera. What it says about the others
         /// is too vague to be passed on as a finding: "Phone" for a car, for example.
         /// </summary>
@@ -248,8 +298,11 @@ internal sealed class WardriveGoDatabaseImporter : ICaptureImporter {
             _notes["sightings_in_privacy_zones"] = CountInPrivacyZones();
             _notes["privacy_zones_switched_off"] = !database.HasTables("privacy_zones") ? 0 : database.Scalar(
                 "SELECT count(*) FROM privacy_zones WHERE enabled = 0");
+            _notes["privacy_zones_unreadable"] = !database.HasTables("privacy_zones") ? 0 : database.Scalar(
+                $"SELECT count(*) FROM privacy_zones WHERE {IsSwitchedOn} AND NOT {IsReadable}");
             _notes["sightings_of_blocked_devices"] = !database.HasTables("blocked_devices") ? 0 : database.Scalar(
                 "SELECT count(*) FROM wigle_location WHERE upper(bssid) IN (SELECT upper(bssid) FROM blocked_devices)");
+            database.CountUnreadTables(_notes, "observations", "wigle_location", "cell_tower", "flights", "privacy_zones", "runs");
             yield break;
         }
 
@@ -259,9 +312,9 @@ internal sealed class WardriveGoDatabaseImporter : ICaptureImporter {
             }
 
             const string sql =
-                """
+                $"""
                 SELECT label, lat, lng, radius_m FROM privacy_zones
-                WHERE enabled <> 0 AND lat IS NOT NULL AND lng IS NOT NULL AND radius_m IS NOT NULL
+                WHERE {IsSwitchedOn} AND {IsReadable}
                 ORDER BY rowid
                 """;
             return [.. database.Query(sql).Select(

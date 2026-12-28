@@ -21,7 +21,8 @@ public sealed class OtherFormatTests : IDisposable {
         Assert.Equal("wardrive_go_aircraft", format);
         Assert.Equal(("AIRCRAFT", "abc123", PositionSubject.Transmitter, ObservationKind.SourceSummary),
             (records[0].RadioType, records[0].Identifier, records[0].PositionOf, records[0].Kind));
-        Assert.Equal(new Instant(1_770_000_000_500), records[0].ObservedAt);
+        Assert.Equal((null, TimeIssue.Relative, "10"), (records[0].ObservedAt, records[0].TimeIssue, records[0].WrittenTime));
+        Assert.Contains(new SourceField("seen", "10"), records[0].Fields);
         Assert.Equal(3048, records[0].AltitudeMeters!.Value, 6);
         Assert.Contains(new SourceField("flight", "TEST1"), records[0].Fields);
         Assert.Contains(new SourceField("alt_baro", "10000"), records[0].Fields);

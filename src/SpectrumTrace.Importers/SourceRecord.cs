@@ -28,6 +28,9 @@ public enum TimeIssue {
 
     /// <summary>It is a local time, and nobody has said in which time zone. See <see cref="ImportOptions.TimeZone"/>.</summary>
     TimeZoneUnknown,
+
+    /// <summary>The file only says how long before another of its entries it was, not when that was.</summary>
+    Relative,
 }
 
 /// <summary>What a change of the clocks did to a local time.</summary>

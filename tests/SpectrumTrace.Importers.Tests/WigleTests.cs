@@ -71,6 +71,7 @@ public sealed class WigleTests : IDisposable {
     [InlineData("WardriveGo-1.0", "Ring", "[ESS]", "WIFI", "SSID")]
     [InlineData("WardriveGo-1.0", "Ringing Rocks Inn", "", "WIFI", "SSID")]
     [InlineData("WardriveGo-1.0", "Nest", "Misc [LE]", "BLE", "SSID")]
+    [InlineData("WardriveGo-1.0", "Ring", "", "BLE", "notable_maker")]
     [InlineData("2.111", "Ring", "", "WIFI", "SSID")]
     public void A_brand_in_place_of_a_name_is_not_a_network(string app, string name, string security, string type, string expected) {
         SourceRecord record = Assert.Single(ReadCsv(_folder.Text(
