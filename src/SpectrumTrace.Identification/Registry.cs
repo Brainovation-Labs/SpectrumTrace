@@ -22,7 +22,22 @@ public enum RegistryKind {
     /// organization it was assigned to.
     /// </summary>
     BtService,
+
+    /// <summary>
+    /// IEEE company IDs of 24 bits, called CID. They aren't address blocks, but software can begin an address with one.
+    /// </summary>
+    IeeeCid,
+
+    /// <summary>What a Bluetooth LE device can say it looks like, such as a watch.</summary>
+    BtAppearance,
+
+    /// <summary>What a Bluetooth Classic device can say it is, such as headphones.</summary>
+    BtClass,
 }
 
-/// <param name="Entries">Names by address prefix in uppercase hex, by company identifier in decimal, or by service number as four uppercase hex digits.</param>
+/// <param name="Entries">
+/// Names by address prefix in uppercase hex, by company identifier or appearance in decimal, or by service number as four
+/// uppercase hex digits. Those of <see cref="RegistryKind.BtClass"/> are by mask and value, as in <c>001F00:000400</c>: a
+/// name applies when the bits under the mask have the value.
+/// </param>
 public sealed record Registry(RegistryKind Kind, IReadOnlyDictionary<string, string> Entries);

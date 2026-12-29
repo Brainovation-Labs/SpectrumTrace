@@ -6,8 +6,8 @@ using SpectrumTrace.Text;
 namespace SpectrumTrace.Identification;
 
 /// <summary>
-/// Reads the address blocks the IEEE publishes as CSV, and the company identifiers and service numbers the Bluetooth SIG
-/// publishes as YAML.
+/// Reads the address blocks and company IDs the IEEE publishes as CSV, and the company identifiers, service numbers and
+/// kinds of device the Bluetooth SIG publishes as YAML.
 /// </summary>
 public static partial class RegistryFile {
     private static readonly Dictionary<string, (RegistryKind Kind, int Digits)> Blocks = new() {
@@ -15,6 +15,7 @@ public static partial class RegistryFile {
         ["MA-M"] = (RegistryKind.IeeeMaM, 7),
         ["MA-S"] = (RegistryKind.IeeeMaS, 9),
         ["IAB"] = (RegistryKind.IeeeIab, 9),
+        ["CID"] = (RegistryKind.IeeeCid, 6),
     };
 
     /// <summary>
@@ -34,6 +35,14 @@ public static partial class RegistryFile {
 
             if (line.StartsWith("uuids:", StringComparison.Ordinal)) {
                 return ReadServices(lines);
+            }
+
+            if (line.StartsWith("appearance_values:", StringComparison.Ordinal)) {
+                return BluetoothTypeFile.ReadAppearances(lines);
+            }
+
+            if (line.StartsWith("cod_services:", StringComparison.Ordinal)) {
+                return BluetoothTypeFile.ReadClasses(lines);
             }
 
             List<string> header = CsvText.Split(line, out _);
@@ -136,13 +145,13 @@ public static partial class RegistryFile {
     }
 
     /// <summary>A few numbers are listed for more than one organization.</summary>
-    private static void Add(Dictionary<string, string> entries, string key, string name) {
+    internal static void Add(Dictionary<string, string> entries, string key, string name) {
         if (!entries.TryAdd(key, name) && !entries[key].Split(" / ").Contains(name)) {
             entries[key] += $" / {name}";
         }
     }
 
-    private static string Unquote(string text) => text switch {
+    internal static string Unquote(string text) => text switch {
         ['\'', .. string inner, '\''] => inner.Replace("''", "'", StringComparison.Ordinal),
         ['"', .. string inner, '"'] => Escaped().Replace(inner, "$1"),
         _ => text,

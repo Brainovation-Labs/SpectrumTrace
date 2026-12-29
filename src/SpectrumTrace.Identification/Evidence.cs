@@ -33,12 +33,16 @@ public static class Evidence {
             DerivedSubject.Organization => RegistryKind.IeeeMaL,
             DerivedSubject.ManufacturerName => RegistryKind.BtCompany,
             DerivedSubject.ServiceName => RegistryKind.BtService,
+            DerivedSubject.CompanyIdOwner => RegistryKind.IeeeCid,
+            DerivedSubject.AppearanceName => RegistryKind.BtAppearance,
+            DerivedSubject.ClassName => RegistryKind.BtClass,
             _ => (RegistryKind?)null,
         })
         .FirstOrDefault(kind => kind is not null);
 
     private static EvidenceKind KindOf(string subject) => subject switch {
-        DerivedSubject.Identifier or DerivedSubject.Oui or DerivedSubject.Organization or DerivedSubject.IsLocallyAdministered =>
+        DerivedSubject.Identifier or DerivedSubject.Oui or DerivedSubject.Organization or DerivedSubject.IsLocallyAdministered
+            or DerivedSubject.CompanyIdOwner =>
             EvidenceKind.AddressBlock,
         DerivedSubject.ManufacturerName or "bluetooth.manufacturer_company_id" => EvidenceKind.BluetoothCompany,
         DerivedSubject.ReportedMaker or DerivedSubject.ReportedCategory => EvidenceKind.Reported,

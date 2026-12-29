@@ -172,14 +172,17 @@ What the rules look at decides what you must supply. A rule can use more than on
 | MA-M, blocks of 28 bits | IEEE Registration Authority | CSV | `IeeeMaM` |
 | MA-S, blocks of 36 bits | IEEE Registration Authority | CSV | `IeeeMaS` |
 | IAB, older blocks of 36 bits | IEEE Registration Authority | CSV | `IeeeIab` |
+| CID, company IDs of 24 bits | IEEE Registration Authority | CSV | `IeeeCid` |
 | Company identifiers | Bluetooth SIG, Assigned Numbers | YAML | `BtCompany` |
 | Service numbers: standard services, and those assigned to companies and to other organizations | Bluetooth SIG, Assigned Numbers | YAML, three files | `BtService` |
+| Appearance values: what a Bluetooth LE device can say it looks like | Bluetooth SIG, Assigned Numbers | YAML | `BtAppearance` |
+| Classes of device: what a Bluetooth Classic device can say it is | Bluetooth SIG, Assigned Numbers | YAML | `BtClass` |
 
 The library contains none of these lists. It can download them from their publishers, or read files that you supply. Check the publishers' terms before you redistribute them: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ### Downloading the lists
 
-`RegistryFolder` downloads the lists into a folder and loads them from there:
+`RegistryFolder` downloads all of these lists into a folder and loads them from there:
 
 ```csharp
 using SpectrumTrace.Identification;
@@ -195,13 +198,45 @@ Console.WriteLine(identifier.Identify("wifi", "a0:00:01:00:00:01").Count);
 ```
 
 - **Only `UpdateAsync` uses the network.** `Load` reads what is in the folder, so a program can work offline once it has the lists.
-- **A list is downloaded again when its file is older than a day,** missing or damaged. The IEEE updates its lists once a day. `maximumAge` sets another limit, and `kinds` picks single lists.
+- **Without further arguments, `UpdateAsync` takes care of every list in the table above.** `kinds` picks single ones.
+- **A list is downloaded again when its file is older than a day,** missing or damaged. `maximumAge` sets another limit: see [how often to update](#how-often-to-update).
 - **A failed download doesn't stop the others.** It gives the status `Failed` and an `Error`, and the file from before stays in place and in use.
 - **An answer that isn't the expected list is refused,** such as a web page that asks visitors to wait.
-- **The files keep their published names:** `oui.csv`, `mam.csv`, `oui36.csv`, `iab.csv`, `company_identifiers.yaml`, `service_uuids.yaml`, `member_uuids.yaml` and `sdo_uuids.yaml`. If a publisher can't be reached from your program, download the file by hand and put it there.
+- **The files keep their published names:** `oui.csv`, `mam.csv`, `oui36.csv`, `iab.csv`, `cid.csv`, `company_identifiers.yaml`, `service_uuids.yaml`, `member_uuids.yaml`, `sdo_uuids.yaml`, `appearance_values.yaml` and `class_of_device.yaml`. If a publisher can't be reached from your program, download the file by hand and put it there.
 - `RegistryFolder.Sources` has the addresses. The IEEE's are those on its [Registration Authority page](https://standards.ieee.org/products-programs/regauth/), and the Bluetooth SIG's lists are in its [public repository](https://bitbucket.org/bluetooth-SIG/public).
 
+### How often to update
+
+**Once a month is enough for most uses.** Update once a week if you survey regularly and new devices matter to you, and right before an analysis that others will rely on. Checking more than once a day gains nothing, because the IEEE [updates its lists once every 24 hours](https://standards.ieee.org/products-programs/regauth/).
+
+```csharp
+await folder.UpdateAsync(client, TimeSpan.FromDays(30));
+```
+
+With this call at every start, a program downloads the lists at most once in 30 days, about 6 MB in all.
+
+An old list doesn't become wrong as much as incomplete: devices with newer numbers are found without a manufacturer or a name, and rules that need one don't apply to them. A few entries do change or disappear. This is how fast the lists grew when it was measured on 2026-12-29:
+
+| List | Entries | What a copy lacked |
+|---|---|---|
+| MA-L | 40,793 | 8,267 after 52 months, about 160 a month |
+| MA-M | 6,766 | 2,376 after 52 months, about 46 a month |
+| MA-S | 7,374 | 2,345 after 52 months, about 45 a month |
+| IAB | 4,575 | None after 52 months |
+| Company identifiers | 4,086 | 9 after 30 days, 54 after 91 days, 291 after a year |
+| Service numbers of companies | 732 | 6 after 30 days, 23 after 91 days, 50 after a year |
+
+The Bluetooth SIG changed the other service numbers, the appearance values and the classes of device one to four times a year in 2025 and 2026. How often the CID list grows wasn't measured. The IEEE's numbers come from a comparison with the copies of August 2022 in Debian's package `ieee-data`, and those of the Bluetooth SIG from the history of its [public repository](https://bitbucket.org/bluetooth-SIG/public).
+
+### Lists that aren't covered
+
+The two publishers have more lists, but these don't help to tell what a device in a survey is:
+
+- **IEEE:** manufacturer IDs (`MAN_ID`), operator IDs (`OpID`) and EtherTypes. No attribute of the built-in radio types holds such a number.
+- **Bluetooth SIG:** numbers used within a connection or a protocol, such as those of characteristics, descriptors, units and mesh messages.
+
 ### Reading files that you have
+
 
 ```csharp
 using SpectrumTrace.Identification;
@@ -218,8 +253,8 @@ Console.WriteLine(identifier.Identify("wifi", "a0:00:01:00:00:01").Count);
 
 - **Without MA-L, 55 of the starter rules find nothing,** and the library doesn't warn about it. `Evidence.RegistryNeededBy` says which list a rule's conditions need.
 - **The most specific block wins.** The IEEE splits some 24-bit blocks between several organizations. MA-M, MA-S and IAB tell those apart.
-- **Randomized addresses have no manufacturer.** Software chose them, so the lists aren't consulted.
-- **The Bluetooth lists aren't needed by the starter rules,** which compare the numbers themselves. They serve your own rules that test `manufacturer_name` or `service_name`.
+- **Randomized addresses have no manufacturer.** Software chose them, so the lists of address blocks aren't consulted. Such an address can begin with a company ID (CID), and `identifier.cid_org` says whose. That is who defined the address, not who made the device, and a random address can begin with one by chance.
+- **The Bluetooth lists aren't needed by the starter rules,** which compare the numbers themselves. They serve your own rules that test `manufacturer_name`, `service_name`, `appearance_name` or `class_name`.
 - **A service number can stand for a company.** `service_name` is the name of the service for standard ones, such as those for heart rate or battery, and otherwise the name of the company or organization that got the number. Only UUIDs that have a short form of four digits are listed.
 - **Other files with UUIDs are refused,** such as the Bluetooth SIG's list of characteristics.
 
@@ -312,8 +347,11 @@ A pack can also state its `license` and `source`. A category has a `code`, a `na
 | `identifier.oui24` | The first 24 bits of a manufacturer-assigned address, such as `A00001` |
 | `identifier.oui_org` | Who registered the address block (needs an IEEE list) |
 | `identifier.is_laa` | `true` when software chose the address, as with randomized ones |
+| `identifier.cid_org` | Whose company ID a software-chosen address begins with (needs the IEEE's list CID) |
 | `manufacturer_name` | The name behind the Bluetooth company number (needs the list of company identifiers) |
 | `service_name` | The names behind the Bluetooth LE service numbers (needs the lists of service numbers) |
+| `appearance_name` | What a Bluetooth LE device says it looks like: the category, and the kind within it (needs the appearance values) |
+| `class_name` | What a Bluetooth Classic device says it is: its major and minor class, and its kinds of service (needs the classes of device) |
 | `reported.maker`, `reported.category` | What the capturing app took the device for |
 
 ### Operators

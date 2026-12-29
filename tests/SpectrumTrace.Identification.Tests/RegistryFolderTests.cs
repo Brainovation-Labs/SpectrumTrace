@@ -12,10 +12,13 @@ public sealed class RegistryFolderTests : IDisposable {
         ["mam.csv"] = Header + "MA-M,A000021,Medium,Somewhere\r\n",
         ["oui36.csv"] = Header + "MA-S,A00003456,Small,Somewhere\r\n",
         ["iab.csv"] = Header + "IAB,A00004567,Old,Somewhere\r\n",
+        ["cid.csv"] = Header + "CID,AA0001,Identified,Somewhere\r\n",
         ["company_identifiers.yaml"] = "company_identifiers:\n\n  - value: 0x0002\n    name: 'Radios'\n",
         ["service_uuids.yaml"] = "uuids:\n - uuid: 0x18FF\n   name: Standard\n   id: org.bluetooth.service.standard\n",
         ["member_uuids.yaml"] = "uuids:\n - uuid: 0xFE01\n   name: Company\n",
         ["sdo_uuids.yaml"] = "uuids:\n - uuid: 0xFFF1\n   name: Organization\n",
+        ["appearance_values.yaml"] = "appearance_values:\n - category: 0x003\n   name: Timepiece\n",
+        ["class_of_device.yaml"] = "cod_services:\n - bit: 21\n   name: Humming\ncod_device_class:\n - major: 4\n   name: Sound\n",
     };
 
     private readonly string _path = Path.Combine(Path.GetTempPath(), $"spectrumtrace-{Guid.NewGuid():N}");

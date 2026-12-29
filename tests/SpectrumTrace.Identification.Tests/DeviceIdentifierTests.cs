@@ -143,6 +143,28 @@ public sealed class DeviceIdentifierTests {
         Assert.Empty(new DeviceIdentifier(BuiltInCatalog.Catalog, [pack], []).Identify("bluetooth.ble", null, values));
     }
 
+    [Theory]
+    [InlineData("identifier.cid_org", "wifi", "aa:00:01:00:00:01", "wifi.ssid", "Any", "Owner")]
+    [InlineData("identifier.cid_org", "wifi", "a0:00:01:00:00:01", "wifi.ssid", "Any", null)]
+    [InlineData("identifier.oui_org", "wifi", "aa:00:01:00:00:01", "wifi.ssid", "Any", null)]
+    [InlineData("appearance_name", "bluetooth.ble", null, "bluetooth.ble.appearance", "193", "Timepiece")]
+    [InlineData("class_name", "bluetooth.classic", null, "bluetooth.classic.class_of_device", "2098176", "Sound")]
+    public void Rules_can_go_by_what_the_other_lists_say(
+        string subject, string radioType, string? address, string attribute, string value, string? expected) {
+        Registry[] lists = [
+            new(RegistryKind.IeeeCid, new Dictionary<string, string> { ["AA0001"] = "Owner" }),
+            new(RegistryKind.BtAppearance, new Dictionary<string, string> { ["192"] = "Timepiece" }),
+            new(RegistryKind.BtClass, new Dictionary<string, string> { ["001F00:000400"] = "Sound", ["unreadable"] = "Ignored" }),
+        ];
+        RulePack pack = new("mine", "Mine", 1, [new RuleCategory("any", "Any", CategoryLane.Other)],
+            [new Rule("example", "any", "Example", [new RuleCondition(subject, ConditionOperator.NotEmpty)])]);
+
+        IReadOnlyList<DeviceMatch> matches =
+            new DeviceIdentifier(BuiltInCatalog.Catalog, [pack], lists).Identify(radioType, address, [new(attribute, value)]);
+
+        Assert.Equal(expected is null ? [] : [expected], matches.SelectMany(m => m.Basis).SelectMany(b => b.Values));
+    }
+
     [Fact]
     public void Lists_complement_each_other_and_a_later_one_of_the_same_kind_wins() {
         Registry small = new(RegistryKind.IeeeMaS, new Dictionary<string, string> { ["A00001222"] = "Skydio Inc." });

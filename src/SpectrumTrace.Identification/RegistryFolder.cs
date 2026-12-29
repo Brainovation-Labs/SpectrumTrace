@@ -27,10 +27,13 @@ public sealed class RegistryFolder(string path) {
         new(RegistryKind.IeeeMaM, new("https://standards-oui.ieee.org/oui28/mam.csv")),
         new(RegistryKind.IeeeMaS, new("https://standards-oui.ieee.org/oui36/oui36.csv")),
         new(RegistryKind.IeeeIab, new("https://standards-oui.ieee.org/iab/iab.csv")),
+        new(RegistryKind.IeeeCid, new("https://standards-oui.ieee.org/cid/cid.csv")),
         new(RegistryKind.BtCompany, new($"{AssignedNumbers}/company_identifiers/company_identifiers.yaml")),
         new(RegistryKind.BtService, new($"{AssignedNumbers}/uuids/service_uuids.yaml")),
         new(RegistryKind.BtService, new($"{AssignedNumbers}/uuids/member_uuids.yaml")),
         new(RegistryKind.BtService, new($"{AssignedNumbers}/uuids/sdo_uuids.yaml")),
+        new(RegistryKind.BtAppearance, new($"{AssignedNumbers}/core/appearance_values.yaml")),
+        new(RegistryKind.BtClass, new($"{AssignedNumbers}/core/class_of_device.yaml")),
     ];
 
     /// <summary>The lists that are in the folder now, without any network request. Files that can't be read are left out.</summary>
