@@ -66,7 +66,7 @@ public sealed class RegistryFolderTests : IDisposable {
         _publishers.Asked.Clear();
         File.Delete(FileOf("mam.csv"));
         File.WriteAllText(FileOf("oui36.csv"), "damaged");
-        File.SetLastWriteTimeUtc(FileOf("oui.csv"), DateTime.UtcNow.AddHours(-25));
+        File.SetLastWriteTimeUtc(FileOf("oui.csv"), DateTime.UtcNow.AddDays(-7.1));
 
         IReadOnlyList<RegistryUpdate> updates = await _folder.UpdateAsync(_client, cancellationToken: Token);
 
@@ -74,6 +74,17 @@ public sealed class RegistryFolderTests : IDisposable {
             ["oui.csv", "mam.csv", "oui36.csv"], _publishers.Asked);
         Assert.Equal(RegistryUpdateStatus.Current, updates.Single(u => u.Source.Kind == RegistryKind.BtCompany).Status);
         Assert.All(updates, u => Assert.NotNull(u.Registry));
+    }
+
+    [Fact]
+    public async Task Keeps_a_list_for_seven_days_unless_told_otherwise() {
+        await UpdateMaL();
+        File.SetLastWriteTimeUtc(FileOf("oui.csv"), DateTime.UtcNow.AddDays(-6.9));
+        Assert.Equal(RegistryUpdateStatus.Current, (await UpdateMaL()).Status);
+
+        _folder.MaximumAge = TimeSpan.FromDays(6);
+        Assert.Equal(RegistryUpdateStatus.Current, (await UpdateMaL(TimeSpan.FromDays(30))).Status);
+        Assert.Equal(RegistryUpdateStatus.Downloaded, (await UpdateMaL()).Status);
     }
 
     [Fact]
