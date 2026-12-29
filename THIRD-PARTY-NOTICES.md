@@ -36,7 +36,7 @@ SpectrumTrace contains **none of its code**. The readers and the radio types wer
 
 ## Registries (not included)
 
-SpectrumTrace reads these lists, but doesn't contain or redistribute them. Your program or its user supplies them as files.
+SpectrumTrace reads these lists, but doesn't contain or redistribute them. Your program or its user supplies them as files, or has the library download them from their publishers to the user's own computer.
 
 | List | Publisher |
 |---|---|

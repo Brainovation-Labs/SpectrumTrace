@@ -5,9 +5,9 @@ SpectrumTrace is a set of .NET libraries for working with wireless surveys ("war
 1. **What is this device?** Rules turn an address, a name and Bluetooth details into findings such as "surveillance camera" or "item tracker", with a confidence and the kind of evidence behind each.
 2. **What is in this capture?** Readers turn the files of WiGLE, Wardrive Go, Kismet, airodump-ng and others, packet captures and GPS tracks into one common kind of record.
 
-It has no user interface, keeps no database and makes no network requests, so any .NET 10 program can use it: a desktop app, a web service or a script.
+It has no user interface, keeps no database and makes no network requests, except to [download the address and company lists](#downloading-the-lists) when a program asks for that. So any .NET 10 program can use it: a desktop app, a web service or a script.
 
-**Status:** version 0.4.0, an early version. Its public interface can still change.
+**Status:** version 0.5.0, an early version. Its public interface can still change.
 
 ## Contents
 
@@ -34,7 +34,7 @@ It has no user interface, keeps no database and makes no network requests, so an
 | Package | What it does | What it needs |
 |---|---|---|
 | `SpectrumTrace.Domain` | Value types (addresses, positions, signal strength, times), and the radio types: their attributes, how each tells its devices apart, and types of your own | Nothing |
-| `SpectrumTrace.Identification` | The rule engine, the starter rules, and the reader for the IEEE and Bluetooth lists | `SpectrumTrace.Domain` |
+| `SpectrumTrace.Identification` | The rule engine, the starter rules, and the reader and downloader for the IEEE and Bluetooth lists | `SpectrumTrace.Domain` |
 | `SpectrumTrace.Importers` | The capture readers | `SpectrumTrace.Domain`, `Microsoft.Data.Sqlite` |
 
 `Identification` and `Importers` don't depend on each other. A program that only identifies devices never gets SQLite, and one that only reads captures never gets the rules.
@@ -89,7 +89,7 @@ It prints:
 Flock Safety license plate reader: Flock cameras, confidence 0.85, based on Name
 ```
 
-This device is recognized by its name. Most manufacturers are recognized by address, which needs a list that you supply: see [Address and company lists](#address-and-company-lists).
+This device is recognized by its name. Most manufacturers are recognized by address, which needs a list that the library can download: see [Address and company lists](#address-and-company-lists).
 
 ## Identifying devices
 
@@ -173,7 +173,33 @@ What the rules look at decides what you must supply. A rule can use more than on
 | MA-S, blocks of 36 bits | IEEE Registration Authority | CSV | `IeeeMaS` |
 | Company identifiers | Bluetooth SIG, Assigned Numbers | YAML | `BtCompany` |
 
-The library contains none of these lists and doesn't download them. Get them from their publishers and check their terms before you redistribute them: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The library contains none of these lists. It can download them from their publishers, or read files that you supply. Check the publishers' terms before you redistribute them: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+### Downloading the lists
+
+`RegistryFolder` downloads the lists into a folder and loads them from there:
+
+```csharp
+using SpectrumTrace.Identification;
+
+RegistryFolder folder = new("lists");
+using HttpClient client = new();
+foreach (RegistryUpdate update in await folder.UpdateAsync(client)) {
+    Console.WriteLine($"{update.Kind}: {update.Status}, {update.Registry?.Entries.Count ?? 0} entries {update.Error?.Message}");
+}
+
+DeviceIdentifier identifier = DeviceIdentifier.WithStarterRules(folder.Load());
+Console.WriteLine(identifier.Identify("wifi", "a0:00:01:00:00:01").Count);
+```
+
+- **Only `UpdateAsync` uses the network.** `Load` reads what is in the folder, so a program can work offline once it has the lists.
+- **A list is downloaded again when its file is older than a day,** missing or damaged. The IEEE updates its lists once a day. `maximumAge` sets another limit, and `kinds` picks single lists.
+- **A failed download doesn't stop the others.** It gives the status `Failed` and an `Error`, and the file from before stays in place and in use.
+- **An answer that isn't the expected list is refused,** such as a web page that asks visitors to wait.
+- **The files keep their published names:** `oui.csv`, `mam.csv`, `oui36.csv` and `company_identifiers.yaml`. If a publisher can't be reached from your program, download the file by hand and put it there.
+- `RegistryFolder.Sources` has the addresses. The IEEE's are those on its [Registration Authority page](https://standards.ieee.org/products-programs/regauth/), and the Bluetooth SIG's list is in its [public repository](https://bitbucket.org/bluetooth-SIG/public).
+
+### Reading files that you have
 
 ```csharp
 using SpectrumTrace.Identification;
@@ -752,7 +778,8 @@ Console.WriteLine($"Channel {WifiChannel.FromFrequency(2437)}");
 | What happened | What you get |
 |---|---|
 | A rule pack or the definition of a radio type has a mistake | A `Result` whose `Error` says what is wrong |
-| A list isn't one the library knows | `RegistryFile.Read` returns null |
+| A list isn't one the library knows | `RegistryFile.Read` returns null, and `RegistryFolder.Load` leaves it out |
+| A list can't be downloaded | A `RegistryUpdate` with the status `Failed` and an `Error` |
 | A file isn't a capture | `Detect` returns null |
 | One line of a text file is unreadable | A record with a `Problem` |
 | A time zone is missing or contradicts the packet capture beside the file | `ImportFormatException` when opening it |
@@ -764,7 +791,7 @@ Damage can show up late in a file. Records read before that are fine, but don't 
 
 ## Threads
 
-A `DeviceIdentifier`, a `RuleSet`, a `RadioCatalog` and everything in `CaptureFormats` can be shared between threads. An `ICaptureReader` belongs to one.
+A `DeviceIdentifier`, a `RuleSet`, a `RadioCatalog` and everything in `CaptureFormats` can be shared between threads. Update a `RegistryFolder` from one at a time. An `ICaptureReader` belongs to one.
 
 ## Limits
 
@@ -794,7 +821,7 @@ Warnings count as errors. Package versions are locked. The workflow in `.github/
 | Folder | Contents |
 |---|---|
 | `src/SpectrumTrace.Domain` | Value types and the radio types |
-| `src/SpectrumTrace.Identification` | The rule engine, `starter-rules.json` and the list reader |
+| `src/SpectrumTrace.Identification` | The rule engine, `starter-rules.json`, and the reader and downloader for the lists |
 | `src/SpectrumTrace.Importers` | The capture readers |
 | `src/Shared` | The CSV reader, compiled into both libraries that need it |
 | `tests` | One test project per library, and one that checks what the libraries depend on |
@@ -819,6 +846,6 @@ Warnings count as errors. Package versions are locked. The workflow in `.github/
 
 SpectrumTrace is under the [MIT license](LICENSE). You may use, change, pass on and sell it, also as part of a closed program, as long as the copyright notice and the text of the license go along with it. It comes without any warranty.
 
-The license covers this code. It doesn't cover the IEEE and Bluetooth lists, which you supply yourself, or the NuGet packages that the library uses.
+The license covers this code. It doesn't cover the IEEE and Bluetooth lists, which come from their publishers, or the NuGet packages that the library uses.
 
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) names the sources behind the starter rules and the terms of the lists. It is part of every package.
