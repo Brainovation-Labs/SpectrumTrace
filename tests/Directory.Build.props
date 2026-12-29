@@ -8,4 +8,9 @@
     <PackageReference Include="xunit.v3" />
     <Using Include="Xunit" />
   </ItemGroup>
+  <ItemGroup Label="No telemetry">
+    <!-- xunit.v3 asks for these two, which report every "dotnet test" run to Microsoft. Pruned: never downloaded or built in, whatever the version. -->
+    <PrunePackageReference Include="Microsoft.Testing.Extensions.Telemetry" Version="32767.0.0" />
+    <PrunePackageReference Include="Microsoft.ApplicationInsights" Version="32767.0.0" />
+  </ItemGroup>
 </Project>

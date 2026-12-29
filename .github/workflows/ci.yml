@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+# The .NET SDK reports the commands it runs to Microsoft unless this is set.
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
 jobs:
   build-test:
     name: ${{ matrix.os }}
