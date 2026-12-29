@@ -7,7 +7,7 @@ SpectrumTrace is a set of .NET libraries for working with wireless surveys ("war
 
 It has no user interface, keeps no database and makes no network requests, except to [download the address and company lists](#downloading-the-lists) when a program asks for that. So any .NET 10 program can use it: a desktop app, a web service or a script.
 
-**Status:** version 0.5.0, an early version. Its public interface can still change.
+**Status:** version 0.5.1, an early version. Its public interface can still change.
 
 ## Contents
 
@@ -199,7 +199,7 @@ Console.WriteLine(identifier.Identify("wifi", "a0:00:01:00:00:01").Count);
 
 - **Only `UpdateAsync` uses the network.** `Load` reads what is in the folder, so a program can work offline once it has the lists.
 - **Without further arguments, `UpdateAsync` takes care of every list in the table above.** `kinds` picks single ones.
-- **A list is downloaded again when its file is older than a day,** missing or damaged. `maximumAge` sets another limit: see [how often to update](#how-often-to-update).
+- **A list is downloaded again when its file is older than seven days,** missing or damaged. `MaximumAge` changes that limit: see [how often to update](#how-often-to-update).
 - **A failed download doesn't stop the others.** It gives the status `Failed` and an `Error`, and the file from before stays in place and in use.
 - **An answer that isn't the expected list is refused,** such as a web page that asks visitors to wait.
 - **The files keep their published names:** `oui.csv`, `mam.csv`, `oui36.csv`, `iab.csv`, `cid.csv`, `company_identifiers.yaml`, `service_uuids.yaml`, `member_uuids.yaml`, `sdo_uuids.yaml`, `appearance_values.yaml` and `class_of_device.yaml`. If a publisher can't be reached from your program, download the file by hand and put it there.
@@ -209,11 +209,16 @@ Console.WriteLine(identifier.Identify("wifi", "a0:00:01:00:00:01").Count);
 
 **Once a month is enough for most uses.** Update once a week if you survey regularly and new devices matter to you, and right before an analysis that others will rely on. Checking more than once a day gains nothing, because the IEEE [updates its lists once every 24 hours](https://standards.ieee.org/products-programs/regauth/).
 
-```csharp
-await folder.UpdateAsync(client, TimeSpan.FromDays(30));
-```
+A program can call `UpdateAsync` at every start, because it only downloads what is older than seven days. All lists together are about 6 MB. To change the limit, set it once for the folder, or pass it to a single call:
 
-With this call at every start, a program downloads the lists at most once in 30 days, about 6 MB in all.
+```csharp
+using SpectrumTrace.Identification;
+
+RegistryFolder folder = new("lists") { MaximumAge = TimeSpan.FromDays(30) };
+using HttpClient client = new();
+await folder.UpdateAsync(client); // Downloads what is older than 30 days.
+await folder.UpdateAsync(client, TimeSpan.Zero); // Downloads everything now.
+```
 
 An old list doesn't become wrong as much as incomplete: devices with newer numbers are found without a manufacturer or a name, and rules that need one don't apply to them. A few entries do change or disappear. This is how fast the lists grew when it was measured on 2026-12-29:
 

@@ -18,9 +18,6 @@ public sealed class RegistryFolder(string path) {
     /// <summary>For each list. The time limit of an <see cref="HttpClient"/> ends when the first bytes arrive.</summary>
     private static readonly TimeSpan TimeLimit = TimeSpan.FromMinutes(5);
 
-    /// <summary>The IEEE updates its lists once a day.</summary>
-    private static readonly TimeSpan DefaultMaximumAge = TimeSpan.FromDays(1);
-
     /// <summary>Where the publishers offer their lists. The service numbers are spread over three files.</summary>
     public static IReadOnlyList<RegistrySource> Sources { get; } = [
         new(RegistryKind.IeeeMaL, new("https://standards-oui.ieee.org/oui/oui.csv")),
@@ -36,12 +33,17 @@ public sealed class RegistryFolder(string path) {
         new(RegistryKind.BtClass, new($"{AssignedNumbers}/core/class_of_device.yaml")),
     ];
 
+    /// <summary>
+    /// How old a file may be before <see cref="UpdateAsync"/> downloads it again. Seven days unless it is changed.
+    /// </summary>
+    public TimeSpan MaximumAge { get; set; } = TimeSpan.FromDays(7);
+
     /// <summary>The lists that are in the folder now, without any network request. Files that can't be read are left out.</summary>
     public IReadOnlyList<Registry> Load() => [.. Sources.Select(Load).OfType<Registry>()];
 
     /// <summary>Downloads the lists that are missing, damaged or too old, one after the other.</summary>
     /// <param name="client">Its settings apply, such as a proxy. If it names no user agent, a neutral one is sent.</param>
-    /// <param name="maximumAge">How old a file may be. A day if left out. Zero downloads every list.</param>
+    /// <param name="maximumAge">Counts for this call instead of <see cref="MaximumAge"/>. Zero downloads every list.</param>
     /// <param name="kinds">Which lists. All of them if left out.</param>
     /// <returns>
     /// What happened to each list. A failed download doesn't stop the others, and never replaces a file that is there.
@@ -57,7 +59,7 @@ public sealed class RegistryFolder(string path) {
         List<RegistryUpdate> updates = [];
         HashSet<RegistryKind>? wanted = kinds?.ToHashSet();
         foreach (RegistrySource source in Sources.Where(s => wanted?.Contains(s.Kind) ?? true)) {
-            updates.Add(await UpdateOneAsync(client, source, maximumAge ?? DefaultMaximumAge, cancellationToken).ConfigureAwait(false));
+            updates.Add(await UpdateOneAsync(client, source, maximumAge ?? MaximumAge, cancellationToken).ConfigureAwait(false));
         }
 
         return updates;
