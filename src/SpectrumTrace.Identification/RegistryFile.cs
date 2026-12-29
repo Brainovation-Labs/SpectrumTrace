@@ -6,14 +6,23 @@ using SpectrumTrace.Text;
 namespace SpectrumTrace.Identification;
 
 /// <summary>
-/// Reads the address blocks the IEEE publishes as CSV, and the company identifiers the Bluetooth SIG publishes as YAML.
+/// Reads the address blocks and company IDs the IEEE publishes as CSV, and the company identifiers, service numbers and
+/// kinds of device the Bluetooth SIG publishes as YAML.
 /// </summary>
 public static partial class RegistryFile {
     private static readonly Dictionary<string, (RegistryKind Kind, int Digits)> Blocks = new() {
         ["MA-L"] = (RegistryKind.IeeeMaL, 6),
         ["MA-M"] = (RegistryKind.IeeeMaM, 7),
         ["MA-S"] = (RegistryKind.IeeeMaS, 9),
+        ["IAB"] = (RegistryKind.IeeeIab, 9),
+        ["CID"] = (RegistryKind.IeeeCid, 6),
     };
+
+    /// <summary>
+    /// The Bluetooth SIG hands out numbers to companies and organizations from FFFF downwards. The lists of other things
+    /// that have the same form as theirs have small numbers.
+    /// </summary>
+    private const int LowestAssignedService = 0x8000;
 
     /// <returns>Null when the text isn't one of these lists.</returns>
     public static Registry? Read(Stream content) {
@@ -22,6 +31,18 @@ public static partial class RegistryFile {
         while (lines.Next() is { } line) {
             if (line.StartsWith("company_identifiers:", StringComparison.Ordinal)) {
                 return ReadCompanies(lines);
+            }
+
+            if (line.StartsWith("uuids:", StringComparison.Ordinal)) {
+                return ReadServices(lines);
+            }
+
+            if (line.StartsWith("appearance_values:", StringComparison.Ordinal)) {
+                return BluetoothTypeFile.ReadAppearances(lines);
+            }
+
+            if (line.StartsWith("cod_services:", StringComparison.Ordinal)) {
+                return BluetoothTypeFile.ReadClasses(lines);
             }
 
             List<string> header = CsvText.Split(line, out _);
@@ -75,7 +96,7 @@ public static partial class RegistryFile {
         while (lines.Next() is { } line) {
             if (CompanyValue().Match(line) is { Success: true } value) {
                 id = int.Parse(value.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture);
-            } else if (id is not null && CompanyName().Match(line) is { Success: true } name) {
+            } else if (id is not null && EntryName().Match(line) is { Success: true } name) {
                 Add(entries, id, Unquote(name.Groups[1].Value));
                 id = null;
             }
@@ -84,14 +105,53 @@ public static partial class RegistryFile {
         return entries.Count > 0 ? new Registry(RegistryKind.BtCompany, entries) : null;
     }
 
+    /// <summary>
+    /// The SIG publishes its numbers for services, characteristics, units and more in files of the same form. A single
+    /// entry that is no service means that the file is one of the others.
+    /// </summary>
+    private static Registry? ReadServices(CsvLines lines) {
+        Dictionary<string, string> entries = [];
+        (string? number, string? name, string? id) = (null, null, null);
+        while (lines.Next() is { } line) {
+            if (ServiceNumber().Match(line) is { Success: true } next) {
+                if (!AddEntry()) {
+                    return null;
+                }
+
+                (number, name, id) = (next.Groups[1].Value.ToUpperInvariant(), null, null);
+            } else if (EntryName().Match(line) is { Success: true } text) {
+                name = Unquote(text.Groups[1].Value);
+            } else if (EntryId().Match(line) is { Success: true } code) {
+                id = code.Groups[1].Value;
+            }
+        }
+
+        return AddEntry() && entries.Count > 0 ? new Registry(RegistryKind.BtService, entries) : null;
+
+        bool AddEntry() {
+            if (number is null) {
+                return true;
+            }
+
+            bool isService = id is null
+                ? int.Parse(number, NumberStyles.HexNumber, CultureInfo.InvariantCulture) >= LowestAssignedService
+                : id.StartsWith("org.bluetooth.service.", StringComparison.Ordinal);
+            if (isService && name is not null) {
+                Add(entries, number, name);
+            }
+
+            return isService;
+        }
+    }
+
     /// <summary>A few numbers are listed for more than one organization.</summary>
-    private static void Add(Dictionary<string, string> entries, string key, string name) {
+    internal static void Add(Dictionary<string, string> entries, string key, string name) {
         if (!entries.TryAdd(key, name) && !entries[key].Split(" / ").Contains(name)) {
             entries[key] += $" / {name}";
         }
     }
 
-    private static string Unquote(string text) => text switch {
+    internal static string Unquote(string text) => text switch {
         ['\'', .. string inner, '\''] => inner.Replace("''", "'", StringComparison.Ordinal),
         ['"', .. string inner, '"'] => Escaped().Replace(inner, "$1"),
         _ => text,
@@ -101,7 +161,13 @@ public static partial class RegistryFile {
     private static partial Regex CompanyValue();
 
     [GeneratedRegex(@"^\s*-?\s*name:\s*(\S.*?)\s*$")]
-    private static partial Regex CompanyName();
+    private static partial Regex EntryName();
+
+    [GeneratedRegex(@"^\s*-?\s*uuid:\s*0x([0-9A-Fa-f]{4})\s*$")]
+    private static partial Regex ServiceNumber();
+
+    [GeneratedRegex(@"^\s*-?\s*id:\s*(\S+)\s*$")]
+    private static partial Regex EntryId();
 
     [GeneratedRegex(@"\\([""\\])")]
     private static partial Regex Escaped();

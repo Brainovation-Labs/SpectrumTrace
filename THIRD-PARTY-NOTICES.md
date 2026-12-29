@@ -36,14 +36,14 @@ SpectrumTrace contains **none of its code**. The readers and the radio types wer
 
 ## Registries (not included)
 
-SpectrumTrace reads these lists, but doesn't contain or redistribute them. Your program or its user supplies them as files.
+SpectrumTrace reads these lists, but doesn't contain or redistribute them. Your program or its user supplies them as files, or has the library download them from their publishers to the user's own computer.
 
 | List | Publisher |
 |---|---|
-| MA-L, MA-M and MA-S address blocks | IEEE Registration Authority |
-| Company identifiers | Bluetooth SIG, Assigned Numbers |
+| MA-L, MA-M, MA-S and IAB address blocks, and CID company IDs | IEEE Registration Authority |
+| Company identifiers, service numbers, appearance values and classes of device | Bluetooth SIG, Assigned Numbers |
 
-The Bluetooth SIG file states that it is proprietary and grants no license. The IEEE's terms couldn't be read when this was written. Check both before you redistribute anything that contains their data, **including a database that has them loaded**.
+The Bluetooth SIG's files with service numbers, appearance values and classes of device state that they are proprietary and grant no license. Its file with company identifiers had no such statement when it was looked at on 2026-12-29, but that doesn't make it free. The IEEE's terms couldn't be read when this was written. Check both before you redistribute anything that contains their data, **including a database that has them loaded**.
 
 The starter rules do mention individual organization names and some Bluetooth numbers, as facts needed to recognize a device. The numbers were looked up in [Nordic Semiconductor's copy](https://github.com/NordicSemiconductor/bluetooth-numbers-database) of the Bluetooth SIG list.
 

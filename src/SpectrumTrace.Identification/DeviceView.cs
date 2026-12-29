@@ -24,7 +24,11 @@ internal sealed class DeviceView(DeviceFacts device, VendorDirectory vendors) {
         DerivedSubject.Oui => _address is { IsLocallyAdministered: false } address ? [address.Oui] : [],
         DerivedSubject.Organization => _address is { } address && vendors.OrganizationOf(address) is { } name ? [name] : [],
         DerivedSubject.IsLocallyAdministered => _address is { } address ? [address.IsLocallyAdministered ? "true" : "false"] : [],
+        DerivedSubject.CompanyIdOwner => _address is { } address && vendors.CompanyIdOwnerOf(address) is { } owner ? [owner] : [],
         DerivedSubject.ManufacturerName => [.. Behind(subject).Select(vendors.CompanyOf).OfType<string>()],
+        DerivedSubject.ServiceName => [.. Behind(subject).Select(vendors.ServiceOf).OfType<string>()],
+        DerivedSubject.AppearanceName => [.. Behind(subject).SelectMany(vendors.AppearanceOf)],
+        DerivedSubject.ClassName => [.. Behind(subject).SelectMany(vendors.ClassOf)],
         DerivedSubject.ReportedMaker or DerivedSubject.ReportedCategory => [.. Behind(subject)],
         _ => [.. device.Values[subject]],
     };
