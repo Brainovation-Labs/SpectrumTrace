@@ -32,6 +32,7 @@ public static class Evidence {
         .Select(c => c.Subject switch {
             DerivedSubject.Organization => RegistryKind.IeeeMaL,
             DerivedSubject.ManufacturerName => RegistryKind.BtCompany,
+            DerivedSubject.ServiceName => RegistryKind.BtService,
             _ => (RegistryKind?)null,
         })
         .FirstOrDefault(kind => kind is not null);
@@ -41,7 +42,7 @@ public static class Evidence {
             EvidenceKind.AddressBlock,
         DerivedSubject.ManufacturerName or "bluetooth.manufacturer_company_id" => EvidenceKind.BluetoothCompany,
         DerivedSubject.ReportedMaker or DerivedSubject.ReportedCategory => EvidenceKind.Reported,
-        "bluetooth.ble.service_uuid" => EvidenceKind.BluetoothService,
+        DerivedSubject.ServiceName or "bluetooth.ble.service_uuid" => EvidenceKind.BluetoothService,
         "wifi.ssid" or "wifi.probe_ssid" or "bluetooth.name" => EvidenceKind.Name,
         _ => EvidenceKind.Other,
     };

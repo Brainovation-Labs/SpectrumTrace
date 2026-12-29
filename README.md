@@ -171,7 +171,9 @@ What the rules look at decides what you must supply. A rule can use more than on
 | MA-L, address blocks of 24 bits | IEEE Registration Authority | CSV | `IeeeMaL` |
 | MA-M, blocks of 28 bits | IEEE Registration Authority | CSV | `IeeeMaM` |
 | MA-S, blocks of 36 bits | IEEE Registration Authority | CSV | `IeeeMaS` |
+| IAB, older blocks of 36 bits | IEEE Registration Authority | CSV | `IeeeIab` |
 | Company identifiers | Bluetooth SIG, Assigned Numbers | YAML | `BtCompany` |
+| Service numbers: standard services, and those assigned to companies and to other organizations | Bluetooth SIG, Assigned Numbers | YAML, three files | `BtService` |
 
 The library contains none of these lists. It can download them from their publishers, or read files that you supply. Check the publishers' terms before you redistribute them: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
@@ -185,7 +187,7 @@ using SpectrumTrace.Identification;
 RegistryFolder folder = new("lists");
 using HttpClient client = new();
 foreach (RegistryUpdate update in await folder.UpdateAsync(client)) {
-    Console.WriteLine($"{update.Kind}: {update.Status}, {update.Registry?.Entries.Count ?? 0} entries {update.Error?.Message}");
+    Console.WriteLine($"{update.Source.FileName}: {update.Status}, {update.Registry?.Entries.Count ?? 0} entries {update.Error?.Message}");
 }
 
 DeviceIdentifier identifier = DeviceIdentifier.WithStarterRules(folder.Load());
@@ -196,8 +198,8 @@ Console.WriteLine(identifier.Identify("wifi", "a0:00:01:00:00:01").Count);
 - **A list is downloaded again when its file is older than a day,** missing or damaged. The IEEE updates its lists once a day. `maximumAge` sets another limit, and `kinds` picks single lists.
 - **A failed download doesn't stop the others.** It gives the status `Failed` and an `Error`, and the file from before stays in place and in use.
 - **An answer that isn't the expected list is refused,** such as a web page that asks visitors to wait.
-- **The files keep their published names:** `oui.csv`, `mam.csv`, `oui36.csv` and `company_identifiers.yaml`. If a publisher can't be reached from your program, download the file by hand and put it there.
-- `RegistryFolder.Sources` has the addresses. The IEEE's are those on its [Registration Authority page](https://standards.ieee.org/products-programs/regauth/), and the Bluetooth SIG's list is in its [public repository](https://bitbucket.org/bluetooth-SIG/public).
+- **The files keep their published names:** `oui.csv`, `mam.csv`, `oui36.csv`, `iab.csv`, `company_identifiers.yaml`, `service_uuids.yaml`, `member_uuids.yaml` and `sdo_uuids.yaml`. If a publisher can't be reached from your program, download the file by hand and put it there.
+- `RegistryFolder.Sources` has the addresses. The IEEE's are those on its [Registration Authority page](https://standards.ieee.org/products-programs/regauth/), and the Bluetooth SIG's lists are in its [public repository](https://bitbucket.org/bluetooth-SIG/public).
 
 ### Reading files that you have
 
@@ -215,9 +217,11 @@ Console.WriteLine(identifier.Identify("wifi", "a0:00:01:00:00:01").Count);
 ```
 
 - **Without MA-L, 55 of the starter rules find nothing,** and the library doesn't warn about it. `Evidence.RegistryNeededBy` says which list a rule's conditions need.
-- **The most specific block wins.** The IEEE splits some 24-bit blocks between several organizations. MA-M and MA-S tell those apart.
+- **The most specific block wins.** The IEEE splits some 24-bit blocks between several organizations. MA-M, MA-S and IAB tell those apart.
 - **Randomized addresses have no manufacturer.** Software chose them, so the lists aren't consulted.
-- **The Bluetooth list isn't needed by the starter rules,** which compare the company numbers themselves. It serves your own rules that test `manufacturer_name`.
+- **The Bluetooth lists aren't needed by the starter rules,** which compare the numbers themselves. They serve your own rules that test `manufacturer_name` or `service_name`.
+- **A service number can stand for a company.** `service_name` is the name of the service for standard ones, such as those for heart rate or battery, and otherwise the name of the company or organization that got the number. Only UUIDs that have a short form of four digits are listed.
+- **Other files with UUIDs are refused,** such as the Bluetooth SIG's list of characteristics.
 
 ## Writing your own rules
 
@@ -308,7 +312,8 @@ A pack can also state its `license` and `source`. A category has a `code`, a `na
 | `identifier.oui24` | The first 24 bits of a manufacturer-assigned address, such as `A00001` |
 | `identifier.oui_org` | Who registered the address block (needs an IEEE list) |
 | `identifier.is_laa` | `true` when software chose the address, as with randomized ones |
-| `manufacturer_name` | The name behind the Bluetooth company number (needs the Bluetooth list) |
+| `manufacturer_name` | The name behind the Bluetooth company number (needs the list of company identifiers) |
+| `service_name` | The names behind the Bluetooth LE service numbers (needs the lists of service numbers) |
 | `reported.maker`, `reported.category` | What the capturing app took the device for |
 
 ### Operators

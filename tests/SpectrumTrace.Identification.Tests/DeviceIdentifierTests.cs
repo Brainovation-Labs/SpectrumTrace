@@ -118,6 +118,32 @@ public sealed class DeviceIdentifierTests {
     }
 
     [Fact]
+    public void An_old_small_block_wins_over_the_large_one_around_it() {
+        Registry large = new(RegistryKind.IeeeMaL, new Dictionary<string, string> { ["A00001"] = "IEEE Registration Authority" });
+        Registry old = new(RegistryKind.IeeeIab, new Dictionary<string, string> { ["A00001222"] = "Skydio Inc." });
+
+        DeviceIdentifier identifier = DeviceIdentifier.WithStarterRules(large, old);
+
+        Assert.Equal("Skydio drone", Assert.Single(identifier.Identify("wifi", "a0:00:01:22:20:01")).Label);
+        Assert.Empty(identifier.Identify("wifi", "a0:00:01:22:30:01"));
+    }
+
+    [Fact]
+    public void A_rule_can_go_by_the_name_behind_a_service_number() {
+        Registry services = new(RegistryKind.BtService, new Dictionary<string, string> { ["FE01"] = "Example, Inc." });
+        RulePack pack = new("mine", "Mine", 1, [new RuleCategory("any", "Any", CategoryLane.Other)],
+            [new Rule("example", "any", "Example device", [new RuleCondition("service_name", ConditionOperator.NotEmpty)])]);
+        KeyValuePair<string, string>[] values = [new("bluetooth.ble.service_uuid", "0xfe01"), new("bluetooth.ble.service_uuid", "FE02")];
+
+        DeviceMatch match = Assert.Single(
+            new DeviceIdentifier(BuiltInCatalog.Catalog, [pack], [services]).Identify("bluetooth.ble", null, values));
+
+        Assert.Equal([EvidenceKind.BluetoothService], match.Evidence);
+        Assert.Equal(["Example, Inc."], Assert.Single(match.Basis).Values);
+        Assert.Empty(new DeviceIdentifier(BuiltInCatalog.Catalog, [pack], []).Identify("bluetooth.ble", null, values));
+    }
+
+    [Fact]
     public void Lists_complement_each_other_and_a_later_one_of_the_same_kind_wins() {
         Registry small = new(RegistryKind.IeeeMaS, new Dictionary<string, string> { ["A00001222"] = "Skydio Inc." });
         Registry update = new(RegistryKind.IeeeMaL, new Dictionary<string, string> { ["A00001"] = "Nest Labs Inc." });

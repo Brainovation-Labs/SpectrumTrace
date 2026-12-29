@@ -13,7 +13,7 @@ public enum RegistryUpdateStatus {
     Failed,
 }
 
-/// <summary>What <see cref="RegistryFolder.UpdateAsync"/> did about one list.</summary>
+/// <summary>What <see cref="RegistryFolder.UpdateAsync"/> did about one file.</summary>
 /// <param name="Registry">The list as it is in the folder now, which can be an old one after a failure. Null if there is none.</param>
 /// <param name="Error">Set after a failure.</param>
-public sealed record RegistryUpdate(RegistryKind Kind, RegistryUpdateStatus Status, Registry? Registry, Error? Error = null);
+public sealed record RegistryUpdate(RegistrySource Source, RegistryUpdateStatus Status, Registry? Registry, Error? Error = null);

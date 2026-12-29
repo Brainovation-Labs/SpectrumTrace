@@ -47,7 +47,7 @@ public sealed class DeviceIdentifier {
     }
 
     /// <summary>Uses the built-in catalog and the rules that come with this library.</summary>
-    /// <param name="registries">Many of these rules need the IEEE's list MA-L. MA-M and MA-S can add makers.</param>
+    /// <param name="registries">Many of these rules need the IEEE's list MA-L. MA-M, MA-S and IAB can add makers.</param>
     public static DeviceIdentifier WithStarterRules(params IEnumerable<Registry> registries) => new(
         BuiltInCatalog.Catalog, [RulePackFile.Parse(RulePackFile.ReadStarter(), BuiltInCatalog.Catalog).Value!], registries);
 

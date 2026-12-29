@@ -144,6 +144,7 @@ public sealed class RuleTests {
     [Theory]
     [InlineData("""{"subject":"identifier.oui_org","op":"contains","value":"x"}""", EvidenceKind.AddressBlock, RegistryKind.IeeeMaL)]
     [InlineData("""{"subject":"manufacturer_name","op":"contains","value":"x"}""", EvidenceKind.BluetoothCompany, RegistryKind.BtCompany)]
+    [InlineData("""{"subject":"service_name","op":"contains","value":"x"}""", EvidenceKind.BluetoothService, RegistryKind.BtService)]
     [InlineData("""{"subject":"bluetooth.manufacturer_company_id","op":"eq","value":1}""", EvidenceKind.BluetoothCompany, null)]
     [InlineData("""{"subject":"wifi.ssid","op":"eq","value":"x"},{"subject":"identifier.oui_org","op":"contains","value":"x","negate":true}""", EvidenceKind.Name, null)]
     [InlineData("""{"subject":"identifier.oui_org","op":"empty"}""", EvidenceKind.AddressBlock, null)]

@@ -17,6 +17,12 @@ public static class DerivedSubject {
     /// <summary>The name behind the device's Bluetooth manufacturer ID.</summary>
     public const string ManufacturerName = "manufacturer_name";
 
+    /// <summary>
+    /// The names behind the device's Bluetooth service numbers: of a standard service, or of the company or organization
+    /// that a number was assigned to.
+    /// </summary>
+    public const string ServiceName = "service_name";
+
     /// <summary>Whose device the capturing app took this for, whichever radio it was heard on.</summary>
     public const string ReportedMaker = "reported.maker";
 
@@ -26,6 +32,7 @@ public static class DerivedSubject {
     /// <summary>The attributes behind those subjects that aren't read from the device's address.</summary>
     private static readonly Dictionary<string, string[]> Sources = new() {
         [ManufacturerName] = ["bluetooth.manufacturer_company_id"],
+        [ServiceName] = ["bluetooth.ble.service_uuid"],
         [ReportedMaker] = ["wifi.reported_maker", "bluetooth.reported_maker"],
         [ReportedCategory] = ["wifi.reported_category", "bluetooth.reported_category"],
     };

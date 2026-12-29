@@ -13,23 +13,28 @@ public sealed class RegistryFolder(string path) {
     /// <summary>Several times the size of the largest list. Protects against a server that never stops sending.</summary>
     private const int MaximumBytes = 64 * 1024 * 1024;
 
+    private const string AssignedNumbers = "https://bitbucket.org/bluetooth-SIG/public/raw/main/assigned_numbers";
+
     /// <summary>For each list. The time limit of an <see cref="HttpClient"/> ends when the first bytes arrive.</summary>
     private static readonly TimeSpan TimeLimit = TimeSpan.FromMinutes(5);
 
     /// <summary>The IEEE updates its lists once a day.</summary>
     private static readonly TimeSpan DefaultMaximumAge = TimeSpan.FromDays(1);
 
-    /// <summary>Where the publishers offer their lists.</summary>
-    public static IReadOnlyDictionary<RegistryKind, Uri> Sources { get; } = new Dictionary<RegistryKind, Uri> {
-        [RegistryKind.IeeeMaL] = new("https://standards-oui.ieee.org/oui/oui.csv"),
-        [RegistryKind.IeeeMaM] = new("https://standards-oui.ieee.org/oui28/mam.csv"),
-        [RegistryKind.IeeeMaS] = new("https://standards-oui.ieee.org/oui36/oui36.csv"),
-        [RegistryKind.BtCompany] = new(
-            "https://bitbucket.org/bluetooth-SIG/public/raw/main/assigned_numbers/company_identifiers/company_identifiers.yaml"),
-    }.AsReadOnly();
+    /// <summary>Where the publishers offer their lists. The service numbers are spread over three files.</summary>
+    public static IReadOnlyList<RegistrySource> Sources { get; } = [
+        new(RegistryKind.IeeeMaL, new("https://standards-oui.ieee.org/oui/oui.csv")),
+        new(RegistryKind.IeeeMaM, new("https://standards-oui.ieee.org/oui28/mam.csv")),
+        new(RegistryKind.IeeeMaS, new("https://standards-oui.ieee.org/oui36/oui36.csv")),
+        new(RegistryKind.IeeeIab, new("https://standards-oui.ieee.org/iab/iab.csv")),
+        new(RegistryKind.BtCompany, new($"{AssignedNumbers}/company_identifiers/company_identifiers.yaml")),
+        new(RegistryKind.BtService, new($"{AssignedNumbers}/uuids/service_uuids.yaml")),
+        new(RegistryKind.BtService, new($"{AssignedNumbers}/uuids/member_uuids.yaml")),
+        new(RegistryKind.BtService, new($"{AssignedNumbers}/uuids/sdo_uuids.yaml")),
+    ];
 
     /// <summary>The lists that are in the folder now, without any network request. Files that can't be read are left out.</summary>
-    public IReadOnlyList<Registry> Load() => [.. Sources.Keys.Select(Load).OfType<Registry>()];
+    public IReadOnlyList<Registry> Load() => [.. Sources.Select(Load).OfType<Registry>()];
 
     /// <summary>Downloads the lists that are missing, damaged or too old, one after the other.</summary>
     /// <param name="client">Its settings apply, such as a proxy. If it names no user agent, a neutral one is sent.</param>
@@ -47,35 +52,36 @@ public sealed class RegistryFolder(string path) {
         CancellationToken cancellationToken = default) {
         ArgumentNullException.ThrowIfNull(client);
         List<RegistryUpdate> updates = [];
-        foreach (RegistryKind kind in (kinds ?? Sources.Keys).Distinct()) {
-            updates.Add(await UpdateOneAsync(client, kind, maximumAge ?? DefaultMaximumAge, cancellationToken).ConfigureAwait(false));
+        HashSet<RegistryKind>? wanted = kinds?.ToHashSet();
+        foreach (RegistrySource source in Sources.Where(s => wanted?.Contains(s.Kind) ?? true)) {
+            updates.Add(await UpdateOneAsync(client, source, maximumAge ?? DefaultMaximumAge, cancellationToken).ConfigureAwait(false));
         }
 
         return updates;
     }
 
     private async Task<RegistryUpdate> UpdateOneAsync(
-        HttpClient client, RegistryKind kind, TimeSpan maximumAge, CancellationToken cancellationToken) {
-        Registry? stored = Load(kind);
-        TimeSpan age = DateTime.UtcNow - File.GetLastWriteTimeUtc(FileOf(kind));
+        HttpClient client, RegistrySource source, TimeSpan maximumAge, CancellationToken cancellationToken) {
+        Registry? stored = Load(source);
+        TimeSpan age = DateTime.UtcNow - File.GetLastWriteTimeUtc(FileOf(source));
 
         // A file from the future says nothing about its age.
         if (stored is not null && age >= TimeSpan.Zero && age < maximumAge) {
-            return new RegistryUpdate(kind, RegistryUpdateStatus.Current, stored);
+            return new RegistryUpdate(source, RegistryUpdateStatus.Current, stored);
         }
 
-        Result<byte[]> download = await DownloadAsync(client, Sources[kind], cancellationToken).ConfigureAwait(false);
+        Result<byte[]> download = await DownloadAsync(client, source.Address, cancellationToken).ConfigureAwait(false);
         if (!download.IsSuccess) {
-            return new RegistryUpdate(kind, RegistryUpdateStatus.Failed, stored, download.Error);
+            return new RegistryUpdate(source, RegistryUpdateStatus.Failed, stored, download.Error);
         }
 
-        if (Read(new MemoryStream(download.Value), kind) is not { } registry) {
+        if (Read(new MemoryStream(download.Value), source.Kind) is not { } registry) {
             return new RegistryUpdate(
-                kind, RegistryUpdateStatus.Failed, stored, new Error($"What {Sources[kind].Host} sent isn't the expected list."));
+                source, RegistryUpdateStatus.Failed, stored, new Error($"What {source.Address.Host} sent isn't the expected list."));
         }
 
-        await SaveAsync(FileOf(kind), download.Value, cancellationToken).ConfigureAwait(false);
-        return new RegistryUpdate(kind, RegistryUpdateStatus.Downloaded, registry);
+        await SaveAsync(FileOf(source), download.Value, cancellationToken).ConfigureAwait(false);
+        return new RegistryUpdate(source, RegistryUpdateStatus.Downloaded, registry);
     }
 
     private static async Task<Result<byte[]>> DownloadAsync(HttpClient client, Uri source, CancellationToken cancellationToken) {
@@ -129,15 +135,15 @@ public sealed class RegistryFolder(string path) {
     private static Registry? Read(Stream content, RegistryKind kind) =>
         RegistryFile.Read(content) is { } registry && registry.Kind == kind ? registry : null;
 
-    private Registry? Load(RegistryKind kind) {
-        string file = FileOf(kind);
+    private Registry? Load(RegistrySource source) {
+        string file = FileOf(source);
         if (!File.Exists(file)) {
             return null;
         }
 
         using FileStream content = File.OpenRead(file);
-        return Read(content, kind);
+        return Read(content, source.Kind);
     }
 
-    private string FileOf(RegistryKind kind) => Path.Combine(Path.GetFullPath(path), Path.GetFileName(Sources[kind].AbsolutePath));
+    private string FileOf(RegistrySource source) => Path.Combine(Path.GetFullPath(path), source.FileName);
 }
