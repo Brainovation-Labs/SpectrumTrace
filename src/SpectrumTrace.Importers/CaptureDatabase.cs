@@ -67,6 +67,19 @@ internal sealed class CaptureDatabase : IDisposable {
         }
     }
 
+    /// <summary>Reads single rows whose numbers are known, in the order of the numbers. Those that don't exist are passed over.</summary>
+    /// <param name="sql">Has the parameter <c>$row</c>.</param>
+    public IEnumerable<SqliteDataReader> Lookup(string sql, IEnumerable<long> rows) {
+        using SqliteCommand command = Command(sql, [("$row", 0L)]);
+        foreach (long row in rows) {
+            command.Parameters[0].Value = row;
+            using SqliteDataReader reader = Guard(command.ExecuteReader);
+            if (Guard(reader.Read)) {
+                yield return reader;
+            }
+        }
+    }
+
     public void Dispose() => _connection.Dispose();
 
     private static T Guard<T>(Func<T> read) {

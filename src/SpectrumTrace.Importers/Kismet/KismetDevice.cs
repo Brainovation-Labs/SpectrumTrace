@@ -54,6 +54,15 @@ public sealed class KismetDevice {
     /// <exception cref="ObjectDisposedException">The log is closed.</exception>
     public JsonDocument ReadJson() => _log.ReadJson(this);
 
+    /// <summary>
+    /// Everything that was heard of the device, read from the file one at a time. The first use for any device of a log goes
+    /// through the whole file, see <see cref="KismetLog.BuildSightingIndex"/>. Later ones are fast. Packets come before data
+    /// records, each in the order in which Kismet wrote them. What Kismet kept as both is one sighting, a packet with a
+    /// <see cref="KismetPacket.DataRecord"/>.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The log is closed.</exception>
+    public IEnumerable<KismetSighting> Sightings => _log.ReadSightings(Id);
+
     public override string ToString() => $"{Id} ({Type})";
 }
 

@@ -11,27 +11,34 @@ namespace SpectrumTrace.Importers.Kismet;
 /// been tested with made-up files only.
 /// </summary>
 /// <remarks>
-/// Devices are read from the file one at a time, and the log keeps none of them, so a large file needs no more memory
-/// than a small one unless the program collects what it gets. The file is never changed. Use a log from one thread at a
-/// time.
+/// Devices and packets are read from the file one at a time, and the log keeps none of them, so a large file needs hardly
+/// more memory than a small one unless the program collects what it gets. Only <see cref="KismetDevice.Sightings"/> needs
+/// an index, which has a limit. The file is never changed. Use a log from one thread at a time.
 /// </remarks>
 public sealed class KismetLog : IDisposable {
     /// <summary>What SQLite adds to the name of a database for the file in which it keeps changes that aren't in it yet.</summary>
     private static readonly string[] PendingChanges = ["-journal", "-wal"];
 
     private readonly CaptureDatabase _database;
+    private readonly KismetLogOptions _options;
+    private readonly KismetRows _rows;
     private readonly string _selectDevices;
     private readonly bool _separatesPositions;
     private readonly HashSet<long> _unreadableRows = [];
     private readonly HashSet<long> _unreadableDetails = [];
 
-    // Few different ones occur, and every device has one of each.
-    private readonly Dictionary<string, string> _words = [];
+    // Few different ones occur, and every device has one.
     private readonly Dictionary<(string Phy, string Type), RadioType> _radios = [];
+    private Dictionary<KismetDeviceId, int> _indexed = [];
+    private KismetSightingIndex? _index;
+    private long _packetNumbers;
+    private long? _unlinked;
     private bool _isDisposed;
 
-    private KismetLog(CaptureDatabase database, string path) {
+    private KismetLog(CaptureDatabase database, string path, KismetLogOptions options) {
         _database = database;
+        _options = options;
+        _rows = new KismetRows(database);
         _separatesPositions = SeparatesPositions(database);
         string[] columns =
         [
@@ -56,18 +63,43 @@ public sealed class KismetLog : IDisposable {
     /// </summary>
     public IEnumerable<KismetDevice> Devices => ReadDevices($"{_selectDevices} ORDER BY d.rowid");
 
+    /// <summary>Every packet, in the order in which Kismet wrote them. Several receivers write at once, so that is only roughly the order of time.</summary>
+    public IEnumerable<KismetPacket> Packets => WhileOpen(() => _rows.Packets.Select(row => ToPacket(row, null)));
+
+    /// <summary>
+    /// Every packet, by the second in which it was heard. This takes longer than <see cref="Packets"/>, and for a log with
+    /// many millions of packets SQLite sorts their numbers in a temporary file.
+    /// </summary>
+    public IEnumerable<KismetPacket> PacketsInTimeOrder => WhileOpen(() => _rows.PacketsInTimeOrder.Select(row => ToPacket(row, null)));
+
+    /// <summary>
+    /// What receivers reported instead of packets, in the order in which Kismet wrote it. Some of it also is in
+    /// <see cref="Packets"/>; <see cref="KismetDevice.Sightings"/> puts the two together.
+    /// </summary>
+    public IEnumerable<KismetDataRecord> DataRecords => WhileOpen(() => _rows.Data.Select(ToDataRecord));
+
     /// <summary>
     /// What couldn't be read so far: <c>unreadable_devices</c> counts rows, <c>unreadable_device_details</c> devices whose
-    /// details have a <see cref="KismetDeviceDetails.Problem"/>. Reading something twice doesn't count it twice.
+    /// details have a <see cref="KismetDeviceDetails.Problem"/>. Reading something twice doesn't count it twice. Once there
+    /// is an index, <c>unlinked_sightings</c> counts the packets and data records that belong to no device in the list.
     /// </summary>
-    public IReadOnlyDictionary<string, long> Notes => new Dictionary<string, long> {
-        ["unreadable_devices"] = _unreadableRows.Count,
-        ["unreadable_device_details"] = _unreadableDetails.Count,
-    };
+    public IReadOnlyDictionary<string, long> Notes {
+        get {
+            Dictionary<string, long> notes = new() {
+                ["unreadable_devices"] = _unreadableRows.Count,
+                ["unreadable_device_details"] = _unreadableDetails.Count,
+            };
+            if (_unlinked is { } unlinked) {
+                notes["unlinked_sightings"] = unlinked;
+            }
+
+            return notes;
+        }
+    }
 
     /// <param name="path">A full path.</param>
     /// <exception cref="ImportFormatException">The file isn't a Kismet database, or it is damaged.</exception>
-    public static KismetLog Open(string path) {
+    public static KismetLog Open(string path, KismetLogOptions? options = null) {
         ArgumentException.ThrowIfNullOrEmpty(path);
         if (!Path.IsPathFullyQualified(path)) {
             throw new ArgumentException("The path must be a full path.", nameof(path));
@@ -81,7 +113,7 @@ public sealed class KismetLog : IDisposable {
         try {
             database = new CaptureDatabase(path);
             return database.HasTables("devices")
-                ? new KismetLog(database, path)
+                ? new KismetLog(database, path, options ?? new KismetLogOptions())
                 : throw new ImportFormatException("The file is a database, but not one of Kismet's.");
         } catch (SqliteException e) {
             database?.Dispose();
@@ -107,8 +139,57 @@ public sealed class KismetLog : IDisposable {
             ("$phy", id.Phy), ("$address", address), ("$capitals", address.ToUpperInvariant())).FirstOrDefault();
     }
 
+    /// <summary>
+    /// Finds out which packets and data records belong to which device. <see cref="KismetDevice.Sightings"/> does this by
+    /// itself when it is first used, but reading the whole file can take a while, so a program may want to choose the moment.
+    /// </summary>
+    /// <param name="progress">Receives how much is done, from 0 to 1.</param>
+    /// <exception cref="OperationCanceledException">It was canceled. It can be started again.</exception>
+    public void BuildSightingIndex(IProgress<double>? progress = null, CancellationToken cancellationToken = default) {
+        ObjectDisposedException.ThrowIf(_isDisposed, this);
+        if (_index is not null) {
+            progress?.Report(1);
+            return;
+        }
+
+        Dictionary<KismetDeviceId, int> numbers = [];
+        foreach (KismetDevice device in Devices) {
+            cancellationToken.ThrowIfCancellationRequested();
+            numbers.TryAdd(device.Id, numbers.Count);
+        }
+
+        (long packets, long data) = _rows.Highest;
+        long total = packets + data;
+        long done = 0;
+        long unlinked = 0;
+        KismetSightingIndex index = KismetSightingIndex.Create(numbers.Count, total, _options.SightingIndexMemory);
+        try {
+            foreach ((long row, KismetDeviceId? device) in _rows.PacketLinks.Concat(_rows.DataLinks.Select(link => (packets + link.Row, link.Device)))) {
+                if (device is { } id && numbers.TryGetValue(id, out int number)) {
+                    index.Add(number, row);
+                } else {
+                    unlinked++;
+                }
+
+                if (++done % 65_536 == 0) {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    progress?.Report(Math.Min((double)done / total, 1));
+                }
+            }
+
+            index.Complete();
+        } catch {
+            index.Dispose();
+            throw;
+        }
+
+        (_index, _indexed, _packetNumbers, _unlinked) = (index, numbers, packets, unlinked);
+        progress?.Report(1);
+    }
+
     public void Dispose() {
         _isDisposed = true;
+        _index?.Dispose();
         _database.Dispose();
     }
 
@@ -134,42 +215,118 @@ public sealed class KismetLog : IDisposable {
         }
     }
 
-    internal JsonDocument ReadJson(KismetDevice device) {
+    internal JsonDocument ReadJson(KismetDevice device) => ParseJson(ReadStoredJson(device));
+
+    internal JsonDocument ReadJson(KismetDataRecord record) => ParseJson(ReadValue("SELECT json FROM data WHERE rowid = $row", record.RowId));
+
+    internal byte[] ReadBytes(KismetPacket packet) => _options.AllowPacketContents
+        ? ReadValue("SELECT packet FROM packets WHERE rowid = $row", packet.RowId) as byte[] ?? []
+        : throw new InvalidOperationException($"Packets can contain what people sent. Set {nameof(KismetLogOptions.AllowPacketContents)} to read them.");
+
+    /// <summary>
+    /// Everything that was heard of a device: packets, then data records. Kismet can keep one reception as both, with the
+    /// same time and receiver. It then counts once, as a packet.
+    /// </summary>
+    internal IEnumerable<KismetSighting> ReadSightings(KismetDeviceId id) => WhileOpen(() => FindSightings(id));
+
+    private static JsonDocument ParseJson(object json) {
         try {
-            return KismetJson.Parse(ReadStoredJson(device));
+            return KismetJson.Parse(json);
         } catch (JsonException e) {
-            throw new ImportFormatException("Kismet's details of this device can't be read.", e);
+            throw new ImportFormatException("What Kismet stored here can't be read.", e);
         }
     }
 
-    private object ReadStoredJson(KismetDevice device) {
+    private object ReadStoredJson(KismetDevice device) => ReadValue("SELECT device FROM devices WHERE rowid = $row", device.RowId);
+
+    private object ReadValue(string sql, long row) {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
-        return _database.Query("SELECT device FROM devices WHERE rowid = $row", ("$row", device.RowId))
-            .Select(row => row.GetValue(0))
-            .FirstOrDefault() ?? string.Empty;
+        return _database.Lookup(sql, [row]).Select(r => r.GetValue(0)).FirstOrDefault() ?? string.Empty;
     }
 
-    private IEnumerable<KismetDevice> ReadDevices(string sql, params (string Name, object Value)[] parameters) {
-        ObjectDisposedException.ThrowIf(_isDisposed, this);
-        foreach (SqliteDataReader row in _database.Query(sql, parameters)) {
-            if (ToDevice(row) is { } device) {
-                yield return device;
+    private IEnumerable<KismetSighting> FindSightings(KismetDeviceId id) {
+        BuildSightingIndex();
+        if (_index is not { } index || !_indexed.TryGetValue(id, out int number)) {
+            yield break;
+        }
 
-                // The program may have closed the log in the meantime.
-                ObjectDisposedException.ThrowIf(_isDisposed, this);
-            } else {
-                _unreadableRows.Add(row.GetInt64(0));
+        IEnumerable<long> packets = index.RowsOf(number).TakeWhile(row => row <= _packetNumbers);
+        IEnumerable<long> records = index.RowsOf(number).SkipWhile(row => row <= _packetNumbers).Select(row => row - _packetNumbers);
+
+        // Devices that Kismet keeps both of are rare, and have few data records.
+        Dictionary<(long?, long?, string), long> unpaired = [];
+        if (packets.Any()) {
+            foreach (KismetDataRow row in _rows.DataAt(records)) {
+                unpaired.TryAdd((row.Seconds, row.Microseconds, row.DataSource), row.RowId);
             }
         }
+
+        HashSet<long> paired = [];
+        foreach (KismetPacketRow row in _rows.PacketsAt(packets)) {
+            KismetDataRecord? record = null;
+            if (unpaired.Remove((row.Seconds, row.Microseconds, row.DataSource), out long found)) {
+                paired.Add(found);
+                record = _rows.DataAt([found]).Select(ToDataRecord).FirstOrDefault();
+            }
+
+            yield return ToPacket(row, record);
+        }
+
+        foreach (KismetDataRow row in _rows.DataAt(records.Where(r => !paired.Contains(r)))) {
+            yield return ToDataRecord(row);
+        }
     }
 
+    private KismetPacket ToPacket(KismetPacketRow row, KismetDataRecord? record) => new(this, row.RowId) {
+        Phy = row.Phy,
+        DeviceId = row.Device,
+        Time = KismetJson.Time(row.Seconds, row.Microseconds),
+        DataSource = row.DataSource,
+        ReceiverPosition = row.Receiver.Typed,
+        ReportedPosition = row.Reported.Typed,
+        Signal = KismetJson.Signal(row.Signal),
+        Source = KismetJson.Address(row.Source),
+        Destination = KismetJson.Address(row.Destination),
+        FrequencyMhz = KismetJson.Megahertz(row.Kilohertz),
+        Length = row.Length,
+        LinkType = row.LinkType,
+        IsDamaged = row.IsDamaged,
+        PacketId = row.PacketId,
+        Tags = row.Tags.Length > 0 ? row.Tags : null,
+        DataRecord = record,
+    };
+
+    private KismetDataRecord ToDataRecord(KismetDataRow row) => new(this, row.RowId) {
+        Phy = row.Phy,
+        DeviceId = row.Device,
+        Time = KismetJson.Time(row.Seconds, row.Microseconds),
+        DataSource = row.DataSource,
+        ReceiverPosition = row.Receiver.Typed,
+        ReportedPosition = row.Reported.Typed,
+        Signal = KismetJson.Signal(row.Signal),
+        Type = row.Type,
+    };
+
+    /// <summary>The program may close the log while it goes through the items. SQLite alone would only say that something is closed.</summary>
+    private IEnumerable<T> WhileOpen<T>(Func<IEnumerable<T>> read) {
+        ObjectDisposedException.ThrowIf(_isDisposed, this);
+        foreach (T item in read()) {
+            yield return item;
+            ObjectDisposedException.ThrowIf(_isDisposed, this);
+        }
+    }
+
+    private IEnumerable<KismetDevice> ReadDevices(string sql, params (string Name, object Value)[] parameters) =>
+        WhileOpen(() => _database.Query(sql, parameters).Select(ToDevice).OfType<KismetDevice>());
+
     private KismetDevice? ToDevice(SqliteDataReader row) {
-        string phy = Word(row.Text(3));
+        string phy = _rows.Word(row.Text(3));
         if (phy.Length == 0 || !KismetAddress.TryParse(row.Text(4), out KismetAddress address)) {
+            _unreadableRows.Add(row.GetInt64(0));
             return null;
         }
 
-        string type = Word(row.Text(5));
+        string type = _rows.Word(row.Text(5));
         return new KismetDevice(this, row.GetInt64(0)) {
             Id = new KismetDeviceId(phy, address),
             Type = type,
@@ -195,14 +352,6 @@ public sealed class KismetLog : IDisposable {
             ? new GeoBounds(low.Longitude, low.Latitude, high.Longitude, high.Latitude)
             : null;
         return bounds is null && average is null ? null : new KismetArea(bounds, average, subject);
-    }
-
-    private string Word(string text) {
-        if (!_words.TryGetValue(text, out string? word)) {
-            _words[text] = word = text;
-        }
-
-        return word;
     }
 
     private RadioType RadioOf(string phy, string type) {

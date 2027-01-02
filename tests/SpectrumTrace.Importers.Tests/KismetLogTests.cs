@@ -24,6 +24,16 @@ public sealed class KismetLogTests : IDisposable {
                               bytes_data INT, type TEXT, device BLOB, UNIQUE(phyname, devmac) ON CONFLICT REPLACE);
         """;
 
+    private const string Packets =
+        """
+        CREATE TABLE packets (ts_sec INT, ts_usec INT, phyname TEXT, sourcemac TEXT, destmac TEXT, transmac TEXT, frequency REAL, devkey TEXT,
+                              lat REAL, lon REAL, alt REAL, reported_lat REAL, reported_lon REAL, reported_alt REAL, packet_len INT, signal INT,
+                              datasource TEXT, dlt INT, packet BLOB, error INT, tags TEXT, packetid INT);
+        """;
+
+    private const string Data =
+        "CREATE TABLE data (ts_sec INT, ts_usec INT, phyname TEXT, devmac TEXT, lat REAL, lon REAL, alt REAL, datasource TEXT, type TEXT, json BLOB);";
+
     private const string Address = "02:00:00:00:00:0A";
 
     private readonly TestFolder _folder = new();
@@ -323,6 +333,147 @@ public sealed class KismetLogTests : IDisposable {
         Assert.Throws<FileNotFoundException>(() => KismetLog.Open(Path.GetFullPath("missing.kismet")));
     }
 
+    [Fact]
+    public void A_packet_has_the_values_of_its_row() {
+        using KismetLog log = Open(OldDevices, Packets, Packet(1, "ADSB", Address, reported: "50.5, 1.5, 9000"), Packet(2, "ADSB", "00:00:00:00:00:00", error: 1, signal: 0, position: "0, 0, 0"));
+
+        KismetPacket[] packets = [.. log.Packets];
+
+        KismetPacket packet = packets[0];
+        Assert.Equal((1, "ADSB", new Instant(1772366401005), "radio-1"), (packet.RowId, packet.Phy, packet.Time, packet.DataSource));
+        Assert.Equal($"ADSB/{Address.ToLowerInvariant()}", packet.DeviceId?.ToString());
+        Assert.Equal((Address.ToLowerInvariant(), "02:00:00:00:00:ff"), (packet.Source?.ToString(), packet.Destination?.ToString()));
+        Assert.Equal(new KismetPosition(GeoPoint.TryCreate(10, 20)!, 100), packet.ReceiverPosition);
+        Assert.Equal(new KismetPosition(GeoPoint.TryCreate(50.5, 1.5)!, 9000), packet.ReportedPosition);
+        Assert.Equal((-50, 1090, 3, 276, 42, "A B"), (packet.Signal?.Value, packet.FrequencyMhz, packet.Length, packet.LinkType, packet.PacketId, packet.Tags));
+        Assert.Equal((false, true), (packet.IsDamaged, packets[1].IsDamaged));
+        Assert.Null(packets[1].DeviceId);
+        Assert.Null(packets[1].Signal);
+        Assert.Null(packets[1].ReceiverPosition);
+        Assert.Null(packets[1].Source);
+    }
+
+    /// <summary>The oldest supported version has fewer columns, and the smallest log has no packets.</summary>
+    [Fact]
+    public void Columns_and_tables_that_a_version_lacks_are_missing_values() {
+        using KismetLog few = Open(OldDevices, "CREATE TABLE packets (ts_sec INT, phyname TEXT, sourcemac TEXT); INSERT INTO packets VALUES (1772366400, 'BTLE', '02:00:00:00:00:01');");
+        using KismetLog none = Open(OldDevices, Device("BTLE", "BTLE Device", "{}"));
+
+        KismetPacket packet = Assert.Single(few.Packets);
+        Assert.Equal((null, null, null, string.Empty), (packet.PacketId, packet.Length, packet.Tags, packet.DataSource));
+        Assert.NotNull(packet.DeviceId);
+        Assert.Empty(none.Packets);
+        Assert.Empty(none.PacketsInTimeOrder);
+        Assert.Empty(none.DataRecords);
+        Assert.Empty(Assert.Single(none.Devices).Sightings);
+    }
+
+    [Fact]
+    public void Packets_can_be_read_in_the_order_of_time() {
+        using KismetLog log = Open(OldDevices, Packets, Packet(2, "BTLE", Address), Packet(1, "BTLE", Address), Packet(2, "BTLE", Address), Packet(0, "BTLE", Address));
+
+        Assert.Equal([1, 2, 3, 4], log.Packets.Select(p => p.RowId));
+        Assert.Equal([4, 2, 1, 3], log.PacketsInTimeOrder.Select(p => p.RowId));
+    }
+
+    /// <summary>Kismet names the machine behind an access point as the source of a Wi-Fi frame, and the modem as that of a cell tower's.</summary>
+    [Fact]
+    public void A_packet_belongs_to_the_device_that_was_heard() {
+        const string PassedOn = "08020000020000000001020000000002AABBCCDDEEFF0000";
+        using KismetLog log = Open(OldDevices, Packets, Data,
+            Packet(0, "IEEE802.11", "AA:BB:CC:DD:EE:FF", content: PassedOn, linkType: 105), Packet(1, "IEEE802.11", "AA:BB:CC:DD:EE:FF", content: "D400", linkType: 105),
+            Packet(2, "Cellular", "02:CE:11:00:00:00"), Packet(3, "802.15.4", "02:00:00:00:00:00:00:0B"), Packet(4, "BTLE", "00:00:00:00:00:00"),
+            Record(5, "Cellular", "02:CE:11:00:00:00"), Record(6, "Bluetooth", Address));
+
+        Assert.Equal(
+            ["IEEE802.11/02:00:00:00:00:02", null, "Cellular/02:00:00:00:00:ff", "802.15.4/02:00:00:00:00:00:00:0b", null],
+            log.Packets.Select(p => p.DeviceId?.ToString()));
+        Assert.Equal([null, $"Bluetooth/{Address.ToLowerInvariant()}"], log.DataRecords.Select(r => r.DeviceId?.ToString()));
+    }
+
+    [Theory]
+    [InlineData(long.MaxValue)]
+    [InlineData(0)] // In a temporary file.
+    public void The_index_finds_the_same_sightings_as_going_through_the_file(long memory) {
+        Random random = new(7);
+        string Any() => $"02:00:00:00:00:{random.Next(8):X2}";
+        string file = _folder.Database(
+            OldDevices + Packets + Data
+            + string.Concat(Enumerable.Range(0, 6).Select(i => Device("BTLE", "BTLE Device", "{}", address: $"02:00:00:00:00:{i:X2}")))
+            + string.Concat(Enumerable.Range(0, 300).Select(i => Packet(i, "BTLE", Any())))
+            + string.Concat(Enumerable.Range(300, 100).Select(i => Record(i, "BTLE", Any()))));
+        using KismetLog log = KismetLog.Open(file, new KismetLogOptions { SightingIndexMemory = memory });
+        KismetSighting[] all = [.. log.Packets, .. log.DataRecords];
+
+        KismetDevice[] devices = [.. log.Devices];
+        foreach (KismetDevice device in devices) {
+            Assert.Equal(all.Where(s => s.DeviceId == device.Id).Select(Describe), device.Sightings.Select(Describe));
+        }
+
+        Assert.Equal(all.Count(s => devices.All(d => d.Id != s.DeviceId)), log.Notes["unlinked_sightings"]);
+
+        static string Describe(KismetSighting sighting) => $"{sighting.GetType().Name} {sighting.RowId} {sighting.Time}";
+    }
+
+    [Fact]
+    public void One_reception_that_Kismet_kept_twice_is_one_sighting() {
+        using KismetLog log = Open(OldDevices, Packets, Data, Device("ADSB", "Airplane", "{}"),
+            Packet(1, "ADSB", Address), Record(1, "ADSB", Address), Packet(2, "ADSB", Address), Record(3, "ADSB", Address), Record(1, "ADSB", Address, source: "radio-2"));
+
+        KismetSighting[] sightings = [.. Assert.Single(log.Devices).Sightings];
+
+        Assert.Equal(["P1 D1", "P2 D", "D2", "D3"], sightings.Select(s => s is KismetPacket p ? $"P{p.RowId} D{p.DataRecord?.RowId}" : $"D{s.RowId}"));
+        using JsonDocument json = ((KismetPacket)sightings[0]).DataRecord!.ReadJson();
+        Assert.Equal(1, json.RootElement.GetProperty("second").GetInt32());
+        Assert.Equal("test", ((KismetDataRecord)sightings[2]).Type);
+    }
+
+    [Fact]
+    public void Building_the_index_reports_its_progress_and_can_be_canceled() {
+        using KismetLog log = Open(OldDevices, Packets, Device("BTLE", "BTLE Device", "{}"), Packet(1, "BTLE", Address));
+        using CancellationTokenSource canceled = new();
+        canceled.Cancel();
+
+        Assert.Throws<OperationCanceledException>(() => log.BuildSightingIndex(cancellationToken: canceled.Token));
+        Assert.False(log.Notes.ContainsKey("unlinked_sightings"));
+
+        Progress progress = new();
+        log.BuildSightingIndex(progress, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, progress.Last);
+        Assert.Single(Assert.Single(log.Devices).Sightings);
+    }
+
+    [Fact]
+    public void The_contents_of_packets_have_to_be_asked_for() {
+        string file = _folder.Database(OldDevices + Packets + Packet(1, "BTLE", Address));
+        using KismetLog closed = KismetLog.Open(file);
+        using KismetLog open = KismetLog.Open(file, new KismetLogOptions { AllowPacketContents = true });
+
+        Assert.Throws<InvalidOperationException>(Assert.Single(closed.Packets).ReadBytes);
+        Assert.Equal([1, 2, 3], Assert.Single(open.Packets).ReadBytes());
+    }
+
+    [Theory]
+    [InlineData(long.MaxValue)]
+    [InlineData(0)]
+    public void Sightings_need_an_open_log(long memory) {
+        KismetLog log = KismetLog.Open(
+            _folder.Database(OldDevices + Packets + Device("BTLE", "BTLE Device", "{}") + Packet(1, "BTLE", Address) + Packet(2, "BTLE", Address)),
+            new KismetLogOptions { AllowPacketContents = true, SightingIndexMemory = memory });
+        KismetDevice device = Assert.Single(log.Devices);
+        using IEnumerator<KismetSighting> sightings = device.Sightings.GetEnumerator();
+        Assert.True(sightings.MoveNext());
+
+        log.Dispose();
+
+        Assert.Equal(new Instant(1772366401005), sightings.Current.Time);
+        Assert.Throws<ObjectDisposedException>(((KismetPacket)sightings.Current).ReadBytes);
+        Assert.Throws<ObjectDisposedException>(() => sightings.MoveNext());
+        Assert.Throws<ObjectDisposedException>(() => device.Sightings.Count());
+        Assert.Throws<ObjectDisposedException>(() => log.BuildSightingIndex(cancellationToken: TestContext.Current.CancellationToken));
+    }
+
     /// <summary>The records of the existing reader have them, too.</summary>
     [Fact]
     public void Sniffed_Bluetooth_LE_devices_have_their_details_in_the_records() {
@@ -350,4 +501,18 @@ public sealed class KismetLogTests : IDisposable {
     private static string Device(
         string phy, string type, string json, string positions = "0, 0, 0, 0, 0, 0", string address = Address, int signal = -50, int firstTime = 1772366400) =>
         $"INSERT INTO devices VALUES ({firstTime}, 1772366460, 'k', '{phy}', '{address}', {signal}, {positions}, 1234, '{type}', CAST('{json}' AS BLOB));\n";
+
+    private static string Packet(
+        int second, string phy, string source, int error = 0, int signal = -50, string position = "10, 20, 100", string reported = "0, 0, 0",
+        string content = "010203", int linkType = 276) =>
+        $"INSERT INTO packets VALUES ({1772366400 + second}, 5000, '{phy}', '{source}', '02:00:00:00:00:FF', '', 1090000, '0', {position}, {reported}, 3, {signal}, 'radio-1', {linkType}, x'{content}', {error}, 'A B', 42);\n";
+
+    private static string Record(int second, string phy, string address, string source = "radio-1") =>
+        $$"""INSERT INTO data VALUES ({{1772366400 + second}}, 5000, '{{phy}}', '{{address}}', 10, 20, 100, '{{source}}', 'test', '{"second":{{second}}}');""";
+
+    private sealed class Progress : IProgress<double> {
+        public double Last { get; private set; }
+
+        public void Report(double value) => Last = value;
+    }
 }

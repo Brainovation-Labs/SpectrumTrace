@@ -14,9 +14,7 @@ internal static class KismetDetailsReader {
         CommonName = device.TextOrNull("kismet.device.base.commonname"),
         Manufacturer = device.Text("kismet.device.base.manuf") is { Length: > 0 } and not "Unknown" and { } maker ? maker : null,
         Channel = device.TextOrNull("kismet.device.base.channel"),
-        FrequencyMhz = device.Count("kismet.device.base.frequency") is >= 1000 and < 1_000_000_000_000 and { } kilohertz
-            ? (int)Math.Round(kilohertz / 1000.0)
-            : null,
+        FrequencyMhz = KismetJson.Megahertz(device.Number("kismet.device.base.frequency")),
         Encryption = device.TextOrNull("kismet.device.base.crypt"),
         Packets = new KismetPacketCounts {
             Total = device.Count("kismet.device.base.packets.total"),

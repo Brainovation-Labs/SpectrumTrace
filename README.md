@@ -608,16 +608,25 @@ foreach (KismetDevice device in log.Devices) {
     if (details.Bluetooth is { } bluetooth) {
         Console.WriteLine($"  Company {bluetooth.CompanyId}, services {string.Join(", ", bluetooth.ServiceUuids)}");
     }
+
+    foreach (KismetSighting sighting in device.Sightings.Take(3)) {
+        Console.WriteLine($"  {sighting.Time} {sighting.Signal} at {sighting.ReceiverPosition?.Point}");
+    }
 }
 ```
 
-- **Devices come one at a time,** and the log keeps none of them, so a large file needs little memory. A device holds only the values of its row. `ReadDetails` gets the rest from the file, each time anew; keep the result if you need it again.
-- **What you have read stays readable** after the log is closed. `ReadDetails` and `ReadJson` then throw an `ObjectDisposedException`.
+- **Devices come one at a time,** and the log keeps none of them, so a large file needs little memory. The same goes for packets. A device holds only the values of its row. `ReadDetails` gets the rest from the file, each time anew; keep the result if you need it again.
+- **What you have read stays readable** after the log is closed. `ReadDetails`, `ReadJson` and `Sightings` then throw an `ObjectDisposedException`.
 - **What Kismet doesn't know is null** or an empty list, and so is what its version didn't write yet. Zeros that mean "not known" are left out.
 - **`Bluetooth`** has the same properties for devices from a scan and for those that a Bluetooth LE sniffer heard. `IsSniffed` tells them apart.
 - **`ReadJson`** gives Kismet's own description of a device, for everything that has no property here. Dispose of it after use.
 - **`Find`** gets one device by its radio and address.
-- **Damage:** rows without a radio or an address are left out, and details that can't be read have a `Problem`. `Notes` counts both.
+- **`Sightings`** gives everything that was heard of one device. Kismet's files don't say which packets belong to a device, so the first use for any device goes through the whole file and builds an index. `BuildSightingIndex` does that at a moment of your choice, and can report progress and be canceled. The index needs 12 bytes of memory for each packet while it is built; beyond 256 MB it goes to a temporary file instead. `KismetLogOptions.SightingIndexMemory` changes the limit.
+- **A sighting is a `KismetPacket` or a `KismetDataRecord`.** Data records are what a receiver reported instead of a packet, such as the results of a Bluetooth scan. What Kismet kept as both is one sighting: a packet with a `DataRecord`.
+- **`Packets`** and **`DataRecords`** go through all of them, in the order of the file. `PacketsInTimeOrder` sorts by the second.
+- **`DeviceId`** names the radio that was heard. For a Wi-Fi frame it comes from the frame itself, because Kismet's `Source` can be a machine behind the access point. It is null for damaged packets, and for reports about cell towers that aren't packets.
+- **`ReadBytes`** gives a whole packet, which can contain what people sent. It works only if you set `KismetLogOptions.AllowPacketContents`.
+- **Damage:** rows without a radio or an address are left out, and details that can't be read have a `Problem`. `Notes` counts both, and with an index also the sightings that belong to no device in the list.
 - **`Info.HasPendingChanges`** is true if Kismet is still running or crashed. Its latest changes then lie in a second file beside the database, and aren't read.
 
 ## From a capture to an identification

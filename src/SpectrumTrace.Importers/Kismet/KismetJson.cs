@@ -61,8 +61,13 @@ internal static class KismetJson {
     public static Instant? Time(this JsonElement parent, string key) => Time(parent.Count(key));
 
     /// <summary>Kismet writes 0 for a time that it doesn't know.</summary>
-    public static Instant? Time(long? seconds) =>
-        seconds is { } value ? SourceTime.FromUnixMilliseconds(Math.Clamp(value, 0, long.MaxValue / 1000) * 1000).At : null;
+    public static Instant? Time(long? seconds, long? microseconds = null) => seconds is { } value
+        ? SourceTime.FromUnixMilliseconds((Math.Clamp(value, 0, uint.MaxValue * 1000L) * 1000) + (Math.Clamp(microseconds ?? 0, 0, 999_999) / 1000)).At
+        : null;
+
+    /// <summary>Kismet measures in kilohertz, and writes 0 when it doesn't know.</summary>
+    public static int? Megahertz(double? kilohertz) =>
+        kilohertz is >= 1000 and <= 1e9 and { } value ? (int)Math.Round(value / 1000) : null;
 
     public static Dbm? Signal(this JsonElement parent, string key) => Signal(parent.Number(key));
 
