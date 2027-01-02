@@ -379,6 +379,20 @@ public sealed class KismetLogTests : IDisposable {
         Assert.Equal([4, 2, 1, 3], log.PacketsInTimeOrder.Select(p => p.RowId));
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1000)]
+    public void Many_packets_come_in_the_order_of_time_however_far_apart_they_lie(int step) {
+        // Two receivers take turns, and the second one's clock is behind.
+        IEnumerable<string> packets = Enumerable.Range(0, 1200).Select(i => Packet(i % 2 == 0 ? i : i - 15, "ADSB", Address));
+        using KismetLog log = Open([OldDevices, Packets, .. packets, $"UPDATE packets SET rowid = -rowid; UPDATE packets SET rowid = -rowid * {step};"]);
+
+        List<(Instant? Time, long RowId)> read = [.. log.PacketsInTimeOrder.Select(p => (p.Time, p.RowId))];
+
+        Assert.Equal(1200, read.Count);
+        Assert.Equal(log.Packets.Select(p => (p.Time, p.RowId)).OrderBy(p => p.Time?.UnixMilliseconds).ThenBy(p => p.RowId), read);
+    }
+
     /// <summary>Kismet names the machine behind an access point as the source of a Wi-Fi frame, and the modem as that of a cell tower's.</summary>
     [Fact]
     public void A_packet_belongs_to_the_device_that_was_heard() {

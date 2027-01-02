@@ -477,11 +477,11 @@ foreach ((string note, long count) in reader.Notes) {
 
 - **Summaries say more than packets.** The summary of a device has its names and details as fields. Kismet makes up a hardware address for aircraft, sensors, cell towers and drones; the summary has the real identifier in `Identifier` instead, if the file knows it. The packets of the same device still have the made-up address.
 - **Aircraft and drones:** once Kismet knew their position, some versions stored that one, and before that the receiver's. The file doesn't say which it is, so `PositionOf` is `Unknown`.
+- **Large files:** packets come in the order of time, to the second. For that, only their numbers are sorted, so the temporary files stay much smaller than the capture.
 - **Packets without a position** become records without one, and `packets_without_position` counts them. Kismet writes the position 0, 0 when it had none.
 - A Wi-Fi packet is credited to the transmitter in its header, as in [packet captures](#packet-captures).
 - **Messages without a packet,** which Kismet keeps in a table of its own, aren't read. `messages_not_read` counts them. The devices that sent them still have a summary.
 - The details of aircraft, cell towers, IEEE 802.15.4 devices, sensors and drones were taken from Kismet's source code and tested with made-up data only.
-
 - Devices that a Bluetooth LE sniffer heard (`phy` is `BTLE`) have the fields `service_uuid`, `manuf_company_id` (four hexadecimal digits), `appearance` and `random_address_type`, if the version of Kismet wrote them. They were taken from Kismet's source code and tested with made-up data only.
 - For more than the records tell, see [Kismet databases as objects](#kismet-databases-as-objects).
 

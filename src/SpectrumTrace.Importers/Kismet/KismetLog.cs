@@ -22,7 +22,6 @@ public sealed class KismetLog : IDisposable {
     private readonly CaptureDatabase _database;
     private readonly KismetLogOptions _options;
     private readonly KismetRows _rows;
-    private readonly string _selectDevices;
     private readonly bool _separatesPositions;
     private readonly HashSet<long> _unreadableRows = [];
     private readonly HashSet<long> _unreadableDetails = [];
@@ -30,6 +29,7 @@ public sealed class KismetLog : IDisposable {
 
     // Few different ones occur, and every device has one.
     private readonly Dictionary<(string Phy, string Type), RadioType> _radios = [];
+    private readonly Dictionary<string, PositionSubject> _subjects = [];
     private Dictionary<KismetDeviceId, int> _indexed = [];
     private KismetSightingIndex? _index;
     private long _packetNumbers;
@@ -40,14 +40,7 @@ public sealed class KismetLog : IDisposable {
         _database = database;
         _options = options;
         _rows = new KismetRows(database);
-        _separatesPositions = SeparatesPositions(database);
-        string[] columns =
-        [
-            "first_time", "last_time", "phyname", "devmac", "type", "strongest_signal", "bytes_data",
-            "min_lat", "min_lon", "max_lat", "max_lon", "avg_lat", "avg_lon",
-            "reported_min_lat", "reported_min_lon", "reported_max_lat", "reported_max_lon", "reported_avg_lat", "reported_avg_lon",
-        ];
-        _selectDevices = $"SELECT d.rowid, {string.Join(", ", columns.Select(c => database.ColumnOrNull("devices", "d", c)))} FROM devices d";
+        _separatesPositions = database.HasColumn("devices", "reported_avg_lat");
         Info = ReadInfo(path);
         DataSources = ReadDataSources();
     }
@@ -62,7 +55,7 @@ public sealed class KismetLog : IDisposable {
     /// Every device in the file, always in the same order. Each pass reads the file again. A row without a radio or a
     /// usable address is left out, and <see cref="Notes"/> counts it.
     /// </summary>
-    public IEnumerable<KismetDevice> Devices => ReadDevices($"{_selectDevices} ORDER BY d.rowid");
+    public IEnumerable<KismetDevice> Devices => ReadDevices(() => _rows.Devices);
 
     /// <summary>Every packet, in the order in which Kismet wrote them. Several receivers write at once, so that is only roughly the order of time.</summary>
     public IEnumerable<KismetPacket> Packets => WhileOpen(() => _rows.Packets.Select(row => ToPacket(row, null)));
@@ -146,15 +139,7 @@ public sealed class KismetLog : IDisposable {
     /// <returns>Null when the file doesn't have it.</returns>
     public KismetDevice? Find(KismetDeviceId id) {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
-        if (id.Phy is null || id.Address == default) {
-            return null;
-        }
-
-        // Kismet writes addresses in capitals. Asking for both forms still uses the table's index, which ignoring case wouldn't.
-        string address = id.Address.ToString();
-        return ReadDevices(
-            $"{_selectDevices} WHERE d.phyname = $phy AND d.devmac IN ($address, $capitals)",
-            ("$phy", id.Phy), ("$address", address), ("$capitals", address.ToUpperInvariant())).FirstOrDefault();
+        return id.Phy is null || id.Address == default ? null : ReadDevices(() => _rows.FindDevices(id.Phy, id.Address)).FirstOrDefault();
     }
 
     /// <summary>
@@ -211,17 +196,24 @@ public sealed class KismetLog : IDisposable {
         _database.Dispose();
     }
 
-    /// <summary>Later versions have columns of their own for the position that a device reports.</summary>
-    internal static bool SeparatesPositions(CaptureDatabase database) => database.HasColumn("devices", "reported_avg_lat");
+    /// <summary>For the reader of common records, which needs the values as the file has them.</summary>
+    internal KismetRows Rows => _rows;
+
+    internal CaptureDatabase Database => _database;
 
     /// <summary>
     /// Versions from 2022 to 2025 stored the position that an aircraft or a drone reports as if the receiver had been
-    /// there, but only once they knew it.
+    /// there, but only once they knew it. Later ones have columns of their own for it.
     /// </summary>
-    internal static PositionSubject PositionOf(string phy, bool separatesPositions) =>
-        !separatesPositions && BuiltInCatalog.Catalog.FromSource(phy) is AircraftRadio or DroneRadio
-            ? PositionSubject.Unknown
-            : PositionSubject.Receiver;
+    internal PositionSubject PositionOf(string phy) {
+        if (!_subjects.TryGetValue(phy, out PositionSubject subject)) {
+            _subjects[phy] = subject = !_separatesPositions && BuiltInCatalog.Catalog.FromSource(phy) is AircraftRadio or DroneRadio
+                ? PositionSubject.Unknown
+                : PositionSubject.Receiver;
+        }
+
+        return subject;
+    }
 
     internal KismetDeviceDetails ReadDetails(KismetDevice device) {
         try {
@@ -257,11 +249,14 @@ public sealed class KismetLog : IDisposable {
         }
     }
 
-    private object ReadStoredJson(KismetDevice device) => ReadValue("SELECT device FROM devices WHERE rowid = $row", device.RowId);
+    private object ReadStoredJson(KismetDevice device) {
+        ObjectDisposedException.ThrowIf(_isDisposed, this);
+        return _rows.DeviceJson(device.RowId);
+    }
 
     private object ReadValue(string sql, long row) {
         ObjectDisposedException.ThrowIf(_isDisposed, this);
-        return _database.Lookup(sql, [row]).Select(r => r.GetValue(0)).FirstOrDefault() ?? string.Empty;
+        return _rows.Value(sql, row);
     }
 
     private IEnumerable<KismetSighting> FindSightings(KismetDeviceId id) {
@@ -378,38 +373,32 @@ public sealed class KismetLog : IDisposable {
     private static KismetPosition? PointAt(SqliteDataReader row, int first) =>
         new KismetRowPosition(row.Real(first), row.Real(first + 1), null).Typed;
 
-    private IEnumerable<KismetDevice> ReadDevices(string sql, params (string Name, object Value)[] parameters) =>
-        WhileOpen(() => _database.Query(sql, parameters).Select(ToDevice).OfType<KismetDevice>());
+    private IEnumerable<KismetDevice> ReadDevices(Func<IEnumerable<KismetDeviceRow>> read) =>
+        WhileOpen(() => read().Select(ToDevice).OfType<KismetDevice>());
 
-    private KismetDevice? ToDevice(SqliteDataReader row) {
-        string phy = _rows.Word(row.Text(3));
-        if (phy.Length == 0 || !KismetAddress.TryParse(row.Text(4), out KismetAddress address)) {
-            _unreadableRows.Add(row.GetInt64(0));
+    private KismetDevice? ToDevice(KismetDeviceRow row) {
+        if (row.Phy.Length == 0 || !KismetAddress.TryParse(row.Address, out KismetAddress address)) {
+            _unreadableRows.Add(row.RowId);
             return null;
         }
 
-        string type = _rows.Word(row.Text(5));
-        return new KismetDevice(this, row.GetInt64(0)) {
-            Id = new KismetDeviceId(phy, address),
-            Type = type,
-            Radio = RadioOf(phy, type),
-            FirstSeen = KismetJson.Time(row.Integer(1)),
-            LastSeen = KismetJson.Time(row.Integer(2)),
-            StrongestSignal = KismetJson.Signal(row.Real(6)),
-            DataBytes = row.Integer(7),
-            Heard = Area(row, 8, PositionOf(phy, _separatesPositions)),
-            Reported = Area(row, 14, PositionSubject.Transmitter),
+        return new KismetDevice(this, row.RowId) {
+            Id = new KismetDeviceId(row.Phy, address),
+            Type = row.Type,
+            Radio = RadioOf(row.Phy, row.Type),
+            FirstSeen = KismetJson.Time(row.FirstSeconds),
+            LastSeen = KismetJson.Time(row.LastSeconds),
+            StrongestSignal = KismetJson.Signal(row.StrongestSignal),
+            DataBytes = row.DataBytes,
+            Heard = Area(row.Heard, PositionOf(row.Phy)),
+            Reported = Area(row.Reported, PositionSubject.Transmitter),
         };
     }
 
-    /// <param name="first">The column with the lowest latitude. The others follow it.</param>
-    private static KismetArea? Area(SqliteDataReader row, int first, PositionSubject subject) {
-        GeoPoint? Corner(int column) =>
-            row.Real(column) is { } latitude && row.Real(column + 1) is { } longitude ? GeoPoint.TryCreate(latitude, longitude) : null;
-
-        GeoPoint? low = Corner(first);
-        GeoPoint? high = Corner(first + 2);
-        GeoPoint? average = Corner(first + 4);
+    private static KismetArea? Area(KismetRowArea area, PositionSubject subject) {
+        GeoPoint? low = area.Low.Typed?.Point;
+        GeoPoint? high = area.High.Typed?.Point;
+        GeoPoint? average = area.Average.Typed?.Point;
         GeoBounds? bounds = low is not null && high is not null && low.Latitude <= high.Latitude && low.Longitude <= high.Longitude
             ? new GeoBounds(low.Longitude, low.Latitude, high.Longitude, high.Latitude)
             : null;

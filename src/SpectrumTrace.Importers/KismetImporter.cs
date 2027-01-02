@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
 using SpectrumTrace.Domain.Catalog;
 using SpectrumTrace.Domain.Observations;
 using SpectrumTrace.Domain.Values;
@@ -16,40 +15,32 @@ namespace SpectrumTrace.Importers;
 internal sealed class KismetImporter : ICaptureImporter {
     public string ParserKey => "kismet_db";
 
-    public ICaptureReader Open(string path, ImportOptions options) => new Reader(new CaptureDatabase(path), options.KismetReduction);
+    public ICaptureReader Open(string path, ImportOptions options) => new Reader(KismetLog.Open(path), options.KismetReduction);
 
-    private sealed class Reader(CaptureDatabase database, int reduction) : ICaptureReader {
+    private sealed class Reader(KismetLog log, int reduction) : ICaptureReader {
         private const string DeviceListSession = "devices";
         private const string Bluetooth = "Bluetooth";
-        private const string Wifi = "IEEE802.11";
-
-        /// <summary>Only the beginning of a packet is read: the header of the receiver and that of the frame. Not what people sent.</summary>
-        private const int HeaderBytes = 512;
 
         private readonly Dictionary<string, long> _notes = [];
-        private readonly Dictionary<MacAddress, string> _addresses = [];
+        private readonly Dictionary<KismetAddress, string> _addresses = [];
         private readonly Dictionary<(string Phy, int Megahertz), int?> _channels = [];
-        private readonly Dictionary<string, PositionSubject> _subjects = [];
         private readonly HashSet<(string Phy, string Address)> _located = [];
         private readonly HashSet<string> _unreadable = [];
-        private readonly bool _separatesPositions = KismetLog.SeparatesPositions(database);
 
         public IReadOnlyDictionary<string, long> Notes => _notes;
 
         public IReadOnlyDictionary<string, string> Details {
             get {
                 Dictionary<string, string> details = new() {
-                    ["sightings"] = database.Scalar("SELECT count(*) FROM packets").ToString(CultureInfo.InvariantCulture),
+                    ["sightings"] = log.Database.Scalar("SELECT count(*) FROM packets").ToString(CultureInfo.InvariantCulture),
                 };
-                if (database.HasTables("KISMET")) {
-                    foreach (SqliteDataReader row in database.Query("SELECT kismet_version, db_version FROM KISMET LIMIT 1")) {
-                        details["kismet_version"] = row.Text(0);
-                        details["format_version"] = row.Integer(1)?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
-                    }
+                if (log.Info is not { KismetVersion: null, LayoutVersion: null }) {
+                    details["kismet_version"] = log.Info.KismetVersion ?? string.Empty;
+                    details["format_version"] = log.Info.LayoutVersion?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
                 }
 
                 // Kismet names its file after the local time at which it started, so this shows what the clock was set to.
-                if (database.HasTables("messages") && database.Scalar("SELECT min(ts_sec) FROM messages") is > 0 and long first) {
+                if (log.Database.HasTables("messages") && log.Database.Scalar("SELECT min(ts_sec) FROM messages") is > 0 and long first) {
                     details["first_message"] = first.ToString(CultureInfo.InvariantCulture);
                 }
 
@@ -59,62 +50,51 @@ internal sealed class KismetImporter : ICaptureImporter {
 
         public IEnumerable<SourceRecord> Read() => ReadPackets().Concat(ReadDevices()).Concat(CountTheRest());
 
-        public IReadOnlyDictionary<string, string> DescribeSession(string session) => !database.HasTables("datasources") ? [] : database
-            .Query("SELECT uuid, typestring, name, interface FROM datasources")
-            .Where(row => row.Text(0) == session)
-            .Select(row => new Dictionary<string, string> {
-                ["type"] = row.Text(1),
-                ["name"] = row.Text(2),
-                ["interface"] = row.Text(3),
+        public IReadOnlyDictionary<string, string> DescribeSession(string session) => log.DataSources
+            .Where(source => source.Uuid == session)
+            .Select(source => new Dictionary<string, string> {
+                ["type"] = source.Type,
+                ["name"] = source.Name,
+                ["interface"] = source.Interface,
             })
             .FirstOrDefault() ?? [];
 
         public IEnumerable<SourceRecord> ReadDevices() {
-            string sql =
-                $"""
-                SELECT d.rowid, d.first_time, d.last_time, d.phyname, d.devmac, d.type, d.strongest_signal,
-                       {database.ColumnOrNull("devices", "d", "avg_lat")}, {database.ColumnOrNull("devices", "d", "avg_lon")},
-                       d.device
-                FROM devices d ORDER BY d.rowid
-                """;
-            foreach (SqliteDataReader row in database.Query(sql)) {
-                string phy = row.Text(3);
-                string address = row.Text(4);
-                string type = row.Text(5);
-                DeviceDetails details = ReadDetails(row.GetValue(9), address);
-                List<SourceField> fields = [new("type", type), .. details.Fields.Where(f => f.Name != "name" || f.Value != address)];
-                if (phy is not (Wifi or Bluetooth)) {
-                    fields.Add(new SourceField("phy", phy));
+            foreach (KismetDeviceRow row in log.Rows.Devices) {
+                DeviceDetails details = ReadDetails(log.Rows.DeviceJson(row.RowId), row.Address);
+                List<SourceField> fields = [new("type", row.Type), .. details.Fields.Where(f => f.Name != "name" || f.Value != row.Address)];
+                if (row.Phy is not (KismetRows.Wifi or Bluetooth)) {
+                    fields.Add(new SourceField("phy", row.Phy));
                 }
 
                 // Kismet averages a device's position over the whole capture. That is worth having only when there is
                 // nothing better.
-                bool useAverage = !_located.Contains((phy, Normalize(address)));
+                bool useAverage = !_located.Contains((row.Phy, Normalize(row.Address)));
                 yield return new SourceRecord {
-                    Key = $"D{row.GetInt64(0)}",
+                    Key = $"D{row.RowId}",
                     Kind = ObservationKind.SourceSummary,
-                    RadioType = $"{phy}/{details.Technology ?? type}",
+                    RadioType = $"{row.Phy}/{details.Technology ?? row.Type}",
                     Identifier = details.Identifier,
-                    PositionOf = PositionOf(phy),
+                    PositionOf = log.PositionOf(row.Phy),
                     Session = DeviceListSession,
-                    WindowEnd = Time(row.Integer(2)).At,
-                    Latitude = useAverage ? row.Real(7) : null,
-                    Longitude = useAverage ? row.Real(8) : null,
-                    Signal = NonZero(row.Real(6)),
+                    WindowEnd = Time(row.LastSeconds).At,
+                    Latitude = useAverage ? row.Heard.Average.Latitude : null,
+                    Longitude = useAverage ? row.Heard.Average.Longitude : null,
+                    Signal = NonZero(row.StrongestSignal),
                     FrequencyMhz = details.FrequencyMhz,
-                    Channel = ChannelOf($"{phy}/{type}", details.FrequencyMhz),
+                    Channel = ChannelOf($"{row.Phy}/{row.Type}", details.FrequencyMhz),
                     IsChannelDerived = details.FrequencyMhz is not null,
                     PacketCount = details.PacketCount,
                     Fields = fields,
-                }.At(Time(row.Integer(1)));
+                }.At(Time(row.FirstSeconds));
             }
         }
 
-        public void Dispose() => database.Dispose();
+        public void Dispose() => log.Dispose();
 
         /// <summary>Adds no records, only notes.</summary>
         private IEnumerable<SourceRecord> CountTheRest() {
-            database.CountUnreadTables(_notes, "KISMET", "packets", "devices", "datasources", "data");
+            log.Database.CountUnreadTables(_notes, "KISMET", "packets", "devices", "datasources", "data");
             yield break;
         }
 
@@ -128,14 +108,6 @@ internal sealed class KismetImporter : ICaptureImporter {
 
         /// <summary>Kismet measures in kilohertz.</summary>
         private static int? Megahertz(double? kilohertz) => NonZero(kilohertz / 1000);
-
-        private PositionSubject PositionOf(string phy) {
-            if (!_subjects.TryGetValue(phy, out PositionSubject subject)) {
-                _subjects[phy] = subject = KismetLog.PositionOf(phy, _separatesPositions);
-            }
-
-            return subject;
-        }
 
         private int? ChannelOf(string radio, int? megahertz) {
             if (megahertz is not { } value) {
@@ -187,7 +159,7 @@ internal sealed class KismetImporter : ICaptureImporter {
                 yield return group.ToRecord(reduction);
             }
 
-            if (database.HasTables("data") && database.Scalar("SELECT count(*) FROM data") is > 0 and long messages) {
+            if (log.Database.HasTables("data") && log.Database.Scalar("SELECT count(*) FROM data") is > 0 and long messages) {
                 _notes["messages_not_read"] = messages;
             }
         }
@@ -208,79 +180,44 @@ internal sealed class KismetImporter : ICaptureImporter {
             Fields = packet.Fields,
         }.At(packet.Time);
 
-        /// <summary>
-        /// The packets that name their sender. Kismet's own column for it is wrong for a frame that an access point passes on,
-        /// so for Wi-Fi the frame itself is asked.
-        /// </summary>
+        /// <summary>The packets that name their sender.</summary>
         private IEnumerable<Packet> ReadNamedPackets() {
-            // Several receivers write at once, so the rows are only roughly in the order of time.
-            string sql =
-                $"""
-                SELECT rowid, ts_sec, ts_usec, phyname, sourcemac, datasource, lat, lon, alt, signal, frequency, error, dlt,
-                       substr(packet, 1, {HeaderBytes})
-                FROM packets ORDER BY ts_sec, rowid
-                """;
-            foreach (SqliteDataReader row in database.Query(sql)) {
-                if (row.Integer(11) is not (null or 0)) {
-                    _notes.Count("damaged_packets");
+            foreach (KismetPacketRow row in log.Rows.PacketsInTimeOrder) {
+                if (FindSender(row) is not { } address) {
                     continue;
                 }
 
-                string phy = row.Text(3);
-                IReadOnlyList<SourceField> fields = [];
-                string? address = phy == Wifi
-                    ? ReadSender(row.Whole(12) ?? 0, row.GetValue(13) as byte[] ?? [], out fields)
-                    : ReadSender(row.Text(4));
-
-                if (address is null) {
-                    continue;
-                }
-
+                IReadOnlyList<SourceField> fields = row.AccessPoint is { } accessPoint ? [new("associated_bssid", Text(accessPoint))] : [];
                 // Kismet writes 0 for a position that it doesn't have.
-                double? latitude = row.Real(6);
-                double? longitude = row.Real(7);
+                (double? latitude, double? longitude, double? altitude) = row.Receiver;
                 bool isLocated = latitude is not null && longitude is not null && (latitude != 0 || longitude != 0);
-                int? megahertz = Megahertz(row.Real(10));
+                int? megahertz = Megahertz(row.Kilohertz);
                 yield return new Packet(
-                    row.GetInt64(0), Time(row.Integer(1), row.Integer(2)), phy, address, row.Text(5), isLocated ? latitude : null,
-                    isLocated ? longitude : null, row.Real(8), NonZero(row.Real(9)), megahertz,
-                    ChannelOf(phy, megahertz), PositionOf(phy), fields);
+                    row.RowId, Time(row.Seconds, row.Microseconds), row.Phy, address, row.DataSource, isLocated ? latitude : null,
+                    isLocated ? longitude : null, altitude, NonZero(row.Signal), megahertz,
+                    ChannelOf(row.Phy, megahertz), log.PositionOf(row.Phy), fields);
             }
         }
 
-        private string? ReadSender(string address) {
-            if (MacAddress.TryParse(address, out MacAddress sender) && sender == default) {
-                _notes.Count("frames_without_sender");
+        /// <returns>Null for a packet that doesn't name it, which then is counted.</returns>
+        private string? FindSender(KismetPacketRow row) {
+            string? problem = row switch {
+                { IsDamaged: true } or { Phy: KismetRows.Wifi, Sender: FrameSender.Damaged } => "damaged_packets",
+                { Phy: KismetRows.Wifi, Sender: FrameSender.Unnamed } => "frames_without_sender",
+                { Phy: KismetRows.Wifi, Sender: FrameSender.Unsupported } => "unsupported_packets",
+                { Phy: not KismetRows.Wifi } when MacAddress.TryParse(row.Source, out MacAddress sender) && sender == default => "frames_without_sender",
+                _ => null,
+            };
+            if (problem is not null) {
+                _notes.Count(problem);
                 return null;
             }
 
-            return address;
-        }
-
-        private string? ReadSender(int linkType, ReadOnlySpan<byte> packet, out IReadOnlyList<SourceField> fields) {
-            fields = [];
-            WifiHeader header = default;
-            FrameSender sender = LinkLayer.Find(linkType) is not { } layer ? FrameSender.Unsupported
-                : layer.Read(packet, out _) is not { } start ? FrameSender.Damaged
-                : WifiHeader.Read(packet[start..], out header);
-            if (sender != FrameSender.Known) {
-                _notes.Count(sender switch {
-                    FrameSender.Unnamed => "frames_without_sender",
-                    FrameSender.Damaged => "damaged_packets",
-                    _ => "unsupported_packets",
-                });
-                return null;
-            }
-
-            if (header.AccessPoint is { } accessPoint) {
-                fields = [new SourceField("associated_bssid", Text(accessPoint))];
-            }
-
-            return Text(header.Sender);
+            return row is { Phy: KismetRows.Wifi, Device: { } device } ? Text(device.Address) : row.Source;
         }
 
         /// <summary>A capture has millions of packets, but few devices.</summary>
-        private string Text(MacAddress address) {
+        private string Text(KismetAddress address) {
             if (!_addresses.TryGetValue(address, out string? text)) {
                 _addresses[address] = text = address.ToString();
             }
