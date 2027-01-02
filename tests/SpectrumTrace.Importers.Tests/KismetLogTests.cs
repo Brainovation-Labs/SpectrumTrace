@@ -34,6 +34,9 @@ public sealed class KismetLogTests : IDisposable {
     private const string Data =
         "CREATE TABLE data (ts_sec INT, ts_usec INT, phyname TEXT, devmac TEXT, lat REAL, lon REAL, alt REAL, datasource TEXT, type TEXT, json BLOB);";
 
+    private const string Alerts =
+        "CREATE TABLE alerts (ts_sec INT, ts_usec INT, phyname TEXT, devmac TEXT, lat REAL, lon REAL, header TEXT, json BLOB);";
+
     private const string Address = "02:00:00:00:00:0A";
 
     private readonly TestFolder _folder = new();
@@ -476,6 +479,67 @@ public sealed class KismetLogTests : IDisposable {
 
     /// <summary>The records of the existing reader have them, too.</summary>
     [Fact]
+    public void An_alert_has_what_Kismet_warned_about() {
+        using KismetLog log = Open(OldDevices, Alerts, Alert("""
+            {"kismet.alert.text":"Too many","kismet.alert.class":"DENIAL","kismet.alert.severity":10,"kismet.alert.source_mac":"02:00:00:00:00:0B",
+             "kismet.alert.dest_mac":"FF:FF:FF:FF:FF:FF","kismet.alert.other_mac":"00:00:00:00:00:00","kismet.alert.channel":"6","kismet.alert.frequency":2437000}
+            """));
+
+        KismetAlert alert = Assert.Single(log.Alerts);
+
+        Assert.Equal(("DEAUTHFLOOD", "Too many", "DENIAL", KismetAlertSeverity.Medium), (alert.Header, alert.Text, alert.Class, alert.Severity));
+        Assert.Equal((new Instant(1772366400005), $"IEEE802.11/{Address.ToLowerInvariant()}"), (alert.Time, alert.DeviceId?.ToString()));
+        Assert.Equal(("02:00:00:00:00:0b", "ff:ff:ff:ff:ff:ff", null), (alert.Source?.ToString(), alert.Destination?.ToString(), alert.Other));
+        Assert.Equal(("6", 2437, GeoPoint.TryCreate(10, 20)), (alert.Channel, alert.FrequencyMhz, alert.Position?.Point));
+    }
+
+    [Fact]
+    public void A_damaged_alert_keeps_what_its_row_says_and_is_counted_once() {
+        using KismetLog log = Open(OldDevices, Alerts, Alert("damaged"), Alert("{\"kismet.alert.severity\":7}"));
+
+        Assert.Equal(["DEAUTHFLOOD", "DEAUTHFLOOD"], log.Alerts.Select(a => a.Header));
+        Assert.Equal([null, ""], log.Alerts.Select(a => a.Text));
+        Assert.All(log.Alerts, a => Assert.Null(a.Severity));
+        Assert.Equal(1, log.Notes["unreadable_alerts"]);
+    }
+
+    [Fact]
+    public void Messages_and_snapshots_come_in_the_order_of_the_file() {
+        using KismetLog log = Open(OldDevices,
+            "CREATE TABLE messages (ts_sec INT, lat REAL, lon REAL, msgtype TEXT, message TEXT);",
+            "INSERT INTO messages VALUES (1772366401, 10, 20, 'INFO', 'Started'), (1772366400, 0, 0, '', 'Found');",
+            "CREATE TABLE snapshots (ts_sec INT, ts_usec INT, lat REAL, lon REAL, snaptype TEXT, json BLOB);",
+            "INSERT INTO snapshots VALUES (1772366400, 5000, 10, 20, 'GPS', CAST('{\"a\":1}' AS BLOB)), (1772366401, 0, 0, 0, 'POI', '');");
+
+        Assert.Equal(
+            [
+                new KismetMessage(new Instant(1772366401000), "INFO", "Started", new KismetPosition(GeoPoint.TryCreate(10, 20)!, null)),
+                new KismetMessage(new Instant(1772366400000), string.Empty, "Found", null),
+            ],
+            log.Messages);
+        List<KismetSnapshot> snapshots = [.. log.Snapshots];
+        Assert.Equal([("GPS", new Instant(1772366400005), true), ("POI", new Instant(1772366401000), false)],
+            snapshots.Select(s => (s.Type, s.Time!.Value, s.Position is not null)));
+        using (JsonDocument json = snapshots[0].ReadJson()) {
+            Assert.Equal(1, json.RootElement.GetProperty("a").GetInt32());
+        }
+
+        Assert.Throws<ImportFormatException>(snapshots[1].ReadJson);
+        log.Dispose();
+        Assert.Throws<ObjectDisposedException>(snapshots[0].ReadJson);
+        Assert.Throws<ObjectDisposedException>(() => log.Messages.ToList());
+    }
+
+    [Fact]
+    public void A_log_without_alerts_messages_and_snapshots_has_none() {
+        using KismetLog log = Open(OldDevices);
+
+        Assert.Empty(log.Alerts);
+        Assert.Empty(log.Messages);
+        Assert.Empty(log.Snapshots);
+    }
+
+    [Fact]
     public void Sniffed_Bluetooth_LE_devices_have_their_details_in_the_records() {
         string file = _folder.Database(
             OldDevices + "CREATE TABLE packets (ts_sec INT, ts_usec INT, phyname TEXT, sourcemac TEXT, frequency REAL, lat REAL, lon REAL, alt REAL, signal INT, datasource TEXT, dlt INT, packet BLOB, error INT);" +
@@ -506,6 +570,9 @@ public sealed class KismetLogTests : IDisposable {
         int second, string phy, string source, int error = 0, int signal = -50, string position = "10, 20, 100", string reported = "0, 0, 0",
         string content = "010203", int linkType = 276) =>
         $"INSERT INTO packets VALUES ({1772366400 + second}, 5000, '{phy}', '{source}', '02:00:00:00:00:FF', '', 1090000, '0', {position}, {reported}, 3, {signal}, 'radio-1', {linkType}, x'{content}', {error}, 'A B', 42);\n";
+
+    private static string Alert(string json) =>
+        $"INSERT INTO alerts VALUES (1772366400, 5000, 'IEEE802.11', '{Address}', 10, 20, 'DEAUTHFLOOD', CAST('{json}' AS BLOB));";
 
     private static string Record(int second, string phy, string address, string source = "radio-1") =>
         $$"""INSERT INTO data VALUES ({{1772366400 + second}}, 5000, '{{phy}}', '{{address}}', 10, 20, 100, '{{source}}', 'test', '{"second":{{second}}}');""";

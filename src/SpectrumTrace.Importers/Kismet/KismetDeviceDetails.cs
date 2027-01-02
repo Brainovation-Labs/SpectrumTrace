@@ -45,6 +45,31 @@ public sealed record KismetDeviceDetails {
 
     /// <summary>Null unless the device uses Bluetooth. A scan and a sniffer both end up here.</summary>
     public KismetBluetoothDetails? Bluetooth { get; init; }
+
+    /// <summary>Null unless it is a cell tower. Each of the following also is null for all other radios.</summary>
+    public KismetCellularDetails? Cellular { get; init; }
+
+    public KismetSensorDetails? Sensor { get; init; }
+
+    public KismetAircraftDetails? Aircraft { get; init; }
+
+    public KismetShipDetails? Ship { get; init; }
+
+    /// <summary>A drone that announces itself by Wi-Fi or Bluetooth has the details of that radio, too.</summary>
+    public KismetDroneDetails? Drone { get; init; }
+
+    public KismetIeee802154Details? Ieee802154 { get; init; }
+
+    public KismetMeterDetails? Meter { get; init; }
+
+    public KismetAntDetails? Ant { get; init; }
+
+    public KismetZWaveDetails? ZWave { get; init; }
+
+    public KismetMeshDetails? Mesh { get; init; }
+
+    /// <summary>For a wireless mouse or keyboard.</summary>
+    public KismetInputDeviceDetails? InputDevice { get; init; }
 }
 
 /// <summary>How many packets Kismet counted for a device.</summary>

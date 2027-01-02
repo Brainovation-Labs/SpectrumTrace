@@ -619,6 +619,7 @@ foreach (KismetDevice device in log.Devices) {
 - **What you have read stays readable** after the log is closed. `ReadDetails`, `ReadJson` and `Sightings` then throw an `ObjectDisposedException`.
 - **What Kismet doesn't know is null** or an empty list, and so is what its version didn't write yet. Zeros that mean "not known" are left out.
 - **`Bluetooth`** has the same properties for devices from a scan and for those that a Bluetooth LE sniffer heard. `IsSniffed` tells them apart.
+- **Other radios** have a property each: `Cellular`, `Sensor`, `Aircraft`, `Ship`, `Drone`, `Ieee802154` (such as Zigbee and Thread), `Meter`, `Ant`, `ZWave`, `Mesh` (Meshtastic and MeshCore) and `InputDevice` (wireless mice and keyboards). They hold what identifies the device and its main readings. Kismet writes 0 for some readings that it doesn't have. Where 0 could also be a real reading, it stays 0, and the property says so.
 - **`ReadJson`** gives Kismet's own description of a device, for everything that has no property here. Dispose of it after use.
 - **`Find`** gets one device by its radio and address.
 - **`Sightings`** gives everything that was heard of one device. Kismet's files don't say which packets belong to a device, so the first use for any device goes through the whole file and builds an index. `BuildSightingIndex` does that at a moment of your choice, and can report progress and be canceled. The index needs 12 bytes of memory for each packet while it is built; beyond 256 MB it goes to a temporary file instead. `KismetLogOptions.SightingIndexMemory` changes the limit.
@@ -626,7 +627,8 @@ foreach (KismetDevice device in log.Devices) {
 - **`Packets`** and **`DataRecords`** go through all of them, in the order of the file. `PacketsInTimeOrder` sorts by the second.
 - **`DeviceId`** names the radio that was heard. For a Wi-Fi frame it comes from the frame itself, because Kismet's `Source` can be a machine behind the access point. It is null for damaged packets, and for reports about cell towers that aren't packets.
 - **`ReadBytes`** gives a whole packet, which can contain what people sent. It works only if you set `KismetLogOptions.AllowPacketContents`.
-- **Damage:** rows without a radio or an address are left out, and details that can't be read have a `Problem`. `Notes` counts both, and with an index also the sightings that belong to no device in the list.
+- **`Alerts`**, **`Messages`** and **`Snapshots`** go through what Kismet warned about, its own log, and what it wrote down at regular times, such as the position of the receiver, the state of the computer and the readings of Geiger counters. `ReadJson` gives the contents of a snapshot.
+- **Damage:** rows without a radio or an address are left out, details that can't be read have a `Problem`, and a damaged alert has no `Text`. `Notes` counts all of them, and with an index also the sightings that belong to no device in the list.
 - **`Info.HasPendingChanges`** is true if Kismet is still running or crashed. Its latest changes then lie in a second file beside the database, and aren't read.
 
 ## From a capture to an identification

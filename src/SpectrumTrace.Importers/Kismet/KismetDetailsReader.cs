@@ -33,6 +33,17 @@ internal static class KismetDetailsReader {
         Bluetooth = device.Group("bluetooth.device") is { } scanned ? ReadBluetooth(scanned, "bluetooth.device.", isSniffed: false)
             : device.Group("btle.device") is { } sniffed ? ReadBluetooth(sniffed, "btle.device.", isSniffed: true)
             : null,
+        Cellular = KismetRadioReader.ReadCellular(device),
+        Sensor = KismetRadioReader.ReadSensor(device),
+        Aircraft = KismetRadioReader.ReadAircraft(device),
+        Ship = KismetRadioReader.ReadShip(device),
+        Drone = KismetRadioReader.ReadDrone(device),
+        Ieee802154 = KismetRadioReader.ReadIeee802154(device),
+        Meter = KismetRadioReader.ReadMeter(device),
+        Ant = KismetRadioReader.ReadAnt(device),
+        ZWave = KismetRadioReader.ReadZWave(device),
+        Mesh = KismetRadioReader.ReadMesh(device),
+        InputDevice = KismetRadioReader.ReadInputDevice(device),
     };
 
     private static KismetSignal ReadSignal(JsonElement signal) => new(

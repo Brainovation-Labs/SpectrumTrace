@@ -35,6 +35,8 @@ SpectrumTrace contains **none of its code**. The readers and the radio types wer
 | Channels of Bluetooth LE | `kis_dlt_btle_radio.cc` | Commit `f6c845d` |
 | Databases: tables, addresses, what devices have in common | `kis_databaselogfile.cc`, `macaddr.h`, `devicetracker_component.cc` | `kismet-2020-12-R3` to commit `361328d` (release `2026-10-R1`) |
 | Databases: packets and data records, and which device they belong to | `kis_databaselogfile.cc`, `phy_80211_dissectors.cc`, `phy_cell.cc`, `phy_802154.cc` | The same |
+| Databases: alerts, messages and snapshots | `kis_databaselogfile.cc`, `alertracker.h`, `gpstracker.cc`, `system_monitor.cc`, `phy_radiation.cc` | The same |
+| Ships, meters, ANT, Z-Wave, mesh networks, mice and keyboards | `phy_ais.h`, `phy_meter.h` (before, `phy_rtlamr.h`), `phy_ant.h`, `phy_zwave.h`, `phy_meshtastic.h`, `phy_meshcore.h`, `phy_nrf_mousejack.h` | The same |
 | Wi-Fi: networks, clients, probes | `phy_80211_components.h`, `phy_80211_components.cc` | The same |
 | Bluetooth from a scan and from a sniffer: services, companies, trackers, beacons, batteries | `phy_bluetooth.h`, `phy_btle.h`, `phy_btle.cc`, `uuid.h` | The same |
 

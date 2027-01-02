@@ -26,6 +26,7 @@ public sealed class KismetLog : IDisposable {
     private readonly bool _separatesPositions;
     private readonly HashSet<long> _unreadableRows = [];
     private readonly HashSet<long> _unreadableDetails = [];
+    private readonly HashSet<long> _unreadableAlerts = [];
 
     // Few different ones occur, and every device has one.
     private readonly Dictionary<(string Phy, string Type), RadioType> _radios = [];
@@ -78,9 +79,25 @@ public sealed class KismetLog : IDisposable {
     /// </summary>
     public IEnumerable<KismetDataRecord> DataRecords => WhileOpen(() => _rows.Data.Select(ToDataRecord));
 
+    /// <summary>What Kismet warned about, in the order in which it wrote it.</summary>
+    public IEnumerable<KismetAlert> Alerts => ReadEvents("alerts",
+        ["ts_sec", "ts_usec", "phyname", "devmac", "lat", "lon", "header", "json"], ToAlert);
+
+    /// <summary>Kismet's own log, in the order in which it wrote it.</summary>
+    public IEnumerable<KismetMessage> Messages => ReadEvents("messages", ["ts_sec", "msgtype", "message", "lat", "lon"],
+        row => new KismetMessage(KismetJson.Time(row.Integer(1)), _rows.Word(row.Text(2)), row.Text(3), PointAt(row, 4)));
+
+    /// <summary>What Kismet wrote down at regular times, in that order. Among it is where the receiver was.</summary>
+    public IEnumerable<KismetSnapshot> Snapshots => ReadEvents("snapshots", ["ts_sec", "ts_usec", "snaptype", "lat", "lon"],
+        row => new KismetSnapshot(this, row.GetInt64(0)) {
+            Time = KismetJson.Time(row.Integer(1), row.Integer(2)),
+            Type = _rows.Word(row.Text(3)),
+            Position = PointAt(row, 4),
+        });
+
     /// <summary>
     /// What couldn't be read so far: <c>unreadable_devices</c> counts rows, <c>unreadable_device_details</c> devices whose
-    /// details have a <see cref="KismetDeviceDetails.Problem"/>. Reading something twice doesn't count it twice. Once there
+    /// details have a <see cref="KismetDeviceDetails.Problem"/>, and <c>unreadable_alerts</c> alerts without a text. Reading something twice doesn't count it twice. Once there
     /// is an index, <c>unlinked_sightings</c> counts the packets and data records that belong to no device in the list.
     /// </summary>
     public IReadOnlyDictionary<string, long> Notes {
@@ -88,6 +105,7 @@ public sealed class KismetLog : IDisposable {
             Dictionary<string, long> notes = new() {
                 ["unreadable_devices"] = _unreadableRows.Count,
                 ["unreadable_device_details"] = _unreadableDetails.Count,
+                ["unreadable_alerts"] = _unreadableAlerts.Count,
             };
             if (_unlinked is { } unlinked) {
                 notes["unlinked_sightings"] = unlinked;
@@ -219,6 +237,8 @@ public sealed class KismetLog : IDisposable {
 
     internal JsonDocument ReadJson(KismetDataRecord record) => ParseJson(ReadValue("SELECT json FROM data WHERE rowid = $row", record.RowId));
 
+    internal JsonDocument ReadJson(KismetSnapshot snapshot) => ParseJson(ReadValue("SELECT json FROM snapshots WHERE rowid = $row", snapshot.RowId));
+
     internal byte[] ReadBytes(KismetPacket packet) => _options.AllowPacketContents
         ? ReadValue("SELECT packet FROM packets WHERE rowid = $row", packet.RowId) as byte[] ?? []
         : throw new InvalidOperationException($"Packets can contain what people sent. Set {nameof(KismetLogOptions.AllowPacketContents)} to read them.");
@@ -315,6 +335,48 @@ public sealed class KismetLog : IDisposable {
             ObjectDisposedException.ThrowIf(_isDisposed, this);
         }
     }
+
+    /// <returns>Nothing if the file doesn't have the table.</returns>
+    private IEnumerable<T> ReadEvents<T>(string table, string[] columns, Func<SqliteDataReader, T> read) => WhileOpen(() => !_database.HasTables(table)
+        ? []
+        : _database.Query($"SELECT t.rowid, {string.Join(", ", columns.Select(c => _database.ColumnOrNull(table, "t", c)))} FROM {table} t ORDER BY t.rowid")
+            .Select(read));
+
+    private KismetAlert ToAlert(SqliteDataReader row) {
+        string phy = _rows.Word(row.Text(3));
+        KismetAlert alert = new() {
+            RowId = row.GetInt64(0),
+            Time = KismetJson.Time(row.Integer(1), row.Integer(2)),
+            Phy = phy,
+            DeviceId = phy.Length > 0 && KismetJson.Address(row.Text(4)) is { } address ? new KismetDeviceId(phy, address) : null,
+            Position = PointAt(row, 5),
+            Header = _rows.Word(row.Text(7)),
+        };
+
+        try {
+            using JsonDocument json = KismetJson.Parse(row.GetValue(8));
+            JsonElement details = json.RootElement;
+            return alert with {
+                Text = details.Text("kismet.alert.text"),
+                Class = details.TextOrNull("kismet.alert.class"),
+                Severity = details.SmallCount("kismet.alert.severity") is { } severity && Enum.IsDefined((KismetAlertSeverity)severity)
+                    ? (KismetAlertSeverity)severity
+                    : null,
+                Source = KismetJson.Address(details.Text("kismet.alert.source_mac")),
+                Destination = KismetJson.Address(details.Text("kismet.alert.dest_mac")),
+                Other = KismetJson.Address(details.Text("kismet.alert.other_mac")),
+                Channel = details.Text("kismet.alert.channel") is { Length: > 0 } and not "0" and { } channel ? channel : null,
+                FrequencyMhz = KismetJson.Megahertz(details.Number("kismet.alert.frequency")),
+            };
+        } catch (Exception e) when (KismetJson.IsUnreadable(e)) {
+            _unreadableAlerts.Add(alert.RowId);
+            return alert;
+        }
+    }
+
+    /// <param name="first">The column with the latitude. The longitude follows it.</param>
+    private static KismetPosition? PointAt(SqliteDataReader row, int first) =>
+        new KismetRowPosition(row.Real(first), row.Real(first + 1), null).Typed;
 
     private IEnumerable<KismetDevice> ReadDevices(string sql, params (string Name, object Value)[] parameters) =>
         WhileOpen(() => _database.Query(sql, parameters).Select(ToDevice).OfType<KismetDevice>());

@@ -39,6 +39,9 @@ internal static class KismetJson {
     public static double? Number(this JsonElement parent, string key) =>
         parent.Child(key) is { ValueKind: JsonValueKind.Number } child ? child.GetDouble() : null;
 
+    /// <summary>For measurements where 0 means "not known".</summary>
+    public static double? NonZero(this JsonElement parent, string key) => parent.Number(key) is { } value and not 0 ? value : null;
+
     /// <returns>Null for a negative number, too, because Kismet counts nothing that could be one.</returns>
     public static long? Count(this JsonElement parent, string key) => parent.Number(key) is >= 0 and < long.MaxValue and { } value ? (long)value : null;
 
