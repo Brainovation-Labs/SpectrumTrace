@@ -1,11 +1,10 @@
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
-using System.Text.Unicode;
 using Microsoft.Data.Sqlite;
 using SpectrumTrace.Domain.Catalog;
 using SpectrumTrace.Domain.Observations;
 using SpectrumTrace.Domain.Values;
+using SpectrumTrace.Importers.Kismet;
 
 namespace SpectrumTrace.Importers;
 
@@ -33,7 +32,7 @@ internal sealed class KismetImporter : ICaptureImporter {
         private readonly Dictionary<string, PositionSubject> _subjects = [];
         private readonly HashSet<(string Phy, string Address)> _located = [];
         private readonly HashSet<string> _unreadable = [];
-        private readonly bool _separatesPositions = database.HasColumn("devices", "reported_avg_lat");
+        private readonly bool _separatesPositions = KismetLog.SeparatesPositions(database);
 
         public IReadOnlyDictionary<string, long> Notes => _notes;
 
@@ -130,15 +129,9 @@ internal sealed class KismetImporter : ICaptureImporter {
         /// <summary>Kismet measures in kilohertz.</summary>
         private static int? Megahertz(double? kilohertz) => NonZero(kilohertz / 1000);
 
-        /// <summary>
-        /// Versions from 2022 to 2025 stored the position that an aircraft or a drone reports as if the receiver had been
-        /// there, but only once they knew it. Later ones have columns of their own for it.
-        /// </summary>
         private PositionSubject PositionOf(string phy) {
             if (!_subjects.TryGetValue(phy, out PositionSubject subject)) {
-                _subjects[phy] = subject = !_separatesPositions && BuiltInCatalog.Catalog.FromSource(phy) is AircraftRadio or DroneRadio
-                    ? PositionSubject.Unknown
-                    : PositionSubject.Receiver;
+                _subjects[phy] = subject = KismetLog.PositionOf(phy, _separatesPositions);
             }
 
             return subject;
@@ -295,14 +288,11 @@ internal sealed class KismetImporter : ICaptureImporter {
             return text;
         }
 
-        /// <param name="json">Kismet stores the text as bytes.</param>
         private DeviceDetails ReadDetails(object json, string address) {
             try {
-                using JsonDocument document = json is byte[] bytes && Utf8.IsValid(bytes)
-                    ? JsonDocument.Parse(bytes)
-                    : JsonDocument.Parse(json is byte[] damaged ? Encoding.UTF8.GetString(damaged) : json as string ?? string.Empty);
+                using JsonDocument document = KismetJson.Parse(json);
                 return DeviceDetails.From(document.RootElement, address);
-            } catch (Exception e) when (e is JsonException or InvalidOperationException) { // The second is for text that isn't Unicode.
+            } catch (Exception e) when (KismetJson.IsUnreadable(e)) {
                 _unreadable.Add(address);
                 _notes["unreadable_device_details"] = _unreadable.Count;
                 return new DeviceDetails(address, null, [], null, null);
@@ -316,35 +306,46 @@ internal sealed class KismetImporter : ICaptureImporter {
                 AddText(fields, "name", device, "kismet.device.base.name");
                 AddText(fields, "manuf", device, "kismet.device.base.manuf");
 
-                fields.AddText("common_name", Text(device, "kismet.device.base.commonname"));
+                fields.AddText("common_name", device.Text("kismet.device.base.commonname"));
 
-                if (Child(device, "dot11.device") is { } wifi) {
-                    if (Child(wifi, "dot11.device.last_beaconed_ssid_record") is { } last) {
-                        fields.AddText("last_ssid", Text(last, "dot11.advertisedssid.ssid"));
-                        fields.AddText("last_crypt", Text(last, "dot11.advertisedssid.crypt_string"));
+                if (device.Child("dot11.device") is { } wifi) {
+                    if (wifi.Child("dot11.device.last_beaconed_ssid_record") is { } last) {
+                        fields.AddText("last_ssid", last.Text("dot11.advertisedssid.ssid"));
+                        fields.AddText("last_crypt", last.Text("dot11.advertisedssid.crypt_string"));
                     }
 
-                    foreach (JsonElement network in Items(wifi, "dot11.device.advertised_ssid_map")) {
-                        fields.Add(new SourceField("ssid", Text(network, "dot11.advertisedssid.ssid")));
+                    foreach (JsonElement network in wifi.Items("dot11.device.advertised_ssid_map")) {
+                        fields.Add(new SourceField("ssid", network.Text("dot11.advertisedssid.ssid")));
                         AddText(fields, "crypt", network, "dot11.advertisedssid.crypt_string");
-                        if (Number(network, "dot11.advertisedssid.cloaked") == 1) {
+                        if (network.Number("dot11.advertisedssid.cloaked") == 1) {
                             fields.Add(new SourceField("cloaked", "true"));
                         }
                     }
 
-                    foreach (JsonElement probe in Items(wifi, "dot11.device.probed_ssid_map")) {
-                        fields.AddText("probed_ssid", Text(probe, "dot11.probedssid.ssid"));
+                    foreach (JsonElement probe in wifi.Items("dot11.device.probed_ssid_map")) {
+                        fields.AddText("probed_ssid", probe.Text("dot11.probedssid.ssid"));
                     }
                 }
 
-                if (Child(device, "bluetooth.device") is { } bluetooth) {
-                    foreach (JsonElement service in Items(bluetooth, "bluetooth.device.service_uuid_vec")) {
+                if (device.Child("bluetooth.device") is { } bluetooth) {
+                    foreach (JsonElement service in bluetooth.Items("bluetooth.device.service_uuid_vec")) {
                         fields.Add(new SourceField("service_uuid", service.ToString()));
                     }
 
-                    if (Number(bluetooth, "bluetooth.device.txpower") is { } power and not 0) {
+                    if (bluetooth.Number("bluetooth.device.txpower") is { } power and not 0) {
                         fields.Add(new SourceField("txpower", power.ToString(CultureInfo.InvariantCulture)));
                     }
+                }
+
+                // What a sniffer of Bluetooth LE heard, which Kismet keeps apart from the devices that a scan found.
+                if (device.Child("btle.device") is { } sniffed) {
+                    foreach (JsonElement service in sniffed.Items("btle.device.service_uuid_vec")) {
+                        fields.AddText("service_uuid", service.Text());
+                    }
+
+                    fields.AddText("manuf_company_id", sniffed.Text("btle.device.manuf_company_id"));
+                    fields.AddText("appearance", sniffed.Number("btle.device.appearance")?.ToString(CultureInfo.InvariantCulture) ?? string.Empty);
+                    fields.AddText("random_address_type", sniffed.Text("btle.device.random_address_type"));
                 }
 
                 (string? identifier, string? technology) = KismetRadioDetails.Read(device, fields, address);
@@ -352,34 +353,16 @@ internal sealed class KismetImporter : ICaptureImporter {
                     identifier,
                     technology,
                     fields,
-                    Megahertz(Number(device, "kismet.device.base.frequency")),
-                    NonZero(Number(device, "kismet.device.base.packets.total")));
+                    Megahertz(device.Number("kismet.device.base.frequency")),
+                    NonZero(device.Number("kismet.device.base.packets.total")));
             }
 
             private static void AddText(List<SourceField> fields, string name, JsonElement parent, string key) {
-                string text = Text(parent, key);
+                string text = parent.Text(key);
                 if (text.Length > 0 && text != "Unknown") {
                     fields.Add(new SourceField(name, text));
                 }
             }
-
-            private static JsonElement? Child(JsonElement parent, string key) =>
-                parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(key, out JsonElement child) ? child : null;
-
-            private static string Text(JsonElement parent, string key) =>
-                Child(parent, key) is { ValueKind: JsonValueKind.String } child
-                    ? child.GetString()!.Replace("\0", null, StringComparison.Ordinal)
-                    : string.Empty;
-
-            private static double? Number(JsonElement parent, string key) =>
-                Child(parent, key) is { ValueKind: JsonValueKind.Number } child ? child.GetDouble() : null;
-
-            /// <summary>Newer versions of Kismet write these collections as arrays, older ones as objects.</summary>
-            private static IEnumerable<JsonElement> Items(JsonElement parent, string key) => Child(parent, key) switch {
-                { ValueKind: JsonValueKind.Array } array => array.EnumerateArray(),
-                { ValueKind: JsonValueKind.Object } map => map.EnumerateObject().Select(p => p.Value),
-                _ => [],
-            };
         }
     }
 }

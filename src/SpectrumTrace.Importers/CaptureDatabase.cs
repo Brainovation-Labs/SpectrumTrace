@@ -59,8 +59,8 @@ internal sealed class CaptureDatabase : IDisposable {
     }
 
     /// <summary>Reads rows one at a time. Damage found on the way becomes an error the user can understand.</summary>
-    public IEnumerable<SqliteDataReader> Query(string sql) {
-        using SqliteCommand command = Command(sql, []);
+    public IEnumerable<SqliteDataReader> Query(string sql, params (string Name, object Value)[] parameters) {
+        using SqliteCommand command = Command(sql, parameters);
         using SqliteDataReader reader = Guard(command.ExecuteReader);
         while (Guard(reader.Read)) {
             yield return reader;

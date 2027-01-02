@@ -7,7 +7,7 @@ SpectrumTrace is a set of .NET libraries for working with wireless surveys ("war
 
 It has no user interface, keeps no database and makes no network requests, except to [download the address and company lists](#downloading-the-lists) when a program asks for that. So any .NET 10 program can use it: a desktop app, a web service or a script.
 
-**Status:** version 0.5.1, an early version. Its public interface can still change.
+**Status:** version 0.6.0, an early version. Its public interface can still change.
 
 ## Contents
 
@@ -18,6 +18,7 @@ It has no user interface, keeps no database and makes no network requests, excep
 - [Address and company lists](#address-and-company-lists)
 - [Writing your own rules](#writing-your-own-rules)
 - [Reading captures](#reading-captures)
+- [Kismet databases as objects](#kismet-databases-as-objects)
 - [From a capture to an identification](#from-a-capture-to-an-identification)
 - [Radio types and attributes](#radio-types-and-attributes)
 - [Value types](#value-types)
@@ -481,6 +482,9 @@ foreach ((string note, long count) in reader.Notes) {
 - **Messages without a packet,** which Kismet keeps in a table of its own, aren't read. `messages_not_read` counts them. The devices that sent them still have a summary.
 - The details of aircraft, cell towers, IEEE 802.15.4 devices, sensors and drones were taken from Kismet's source code and tested with made-up data only.
 
+- Devices that a Bluetooth LE sniffer heard (`phy` is `BTLE`) have the fields `service_uuid`, `manuf_company_id` (four hexadecimal digits), `appearance` and `random_address_type`, if the version of Kismet wrote them. They were taken from Kismet's source code and tested with made-up data only.
+- For more than the records tell, see [Kismet databases as objects](#kismet-databases-as-objects).
+
 ### Kismet: combining packets
 
 Kismet stores every packet, which can make millions of records. `new ImportOptions(KismetReduction: 5)` combines up to five consecutive packets of a device from the same receiver, provided that they lie within ten seconds. The result has their mean position, the strongest signal, and the mean signal. The choices are 1 (off), 2 and 5.
@@ -584,6 +588,37 @@ internal sealed class LocalFile(string path) : IFileSource {
 - Reading a file to its end checks its size and checksum, and throws an `InvalidDataException` if they are wrong.
 - `Length` is the size the archive claims. Set a limit if strangers can give your program files.
 - An archive inside an archive isn't opened.
+
+## Kismet databases as objects
+
+`KismetLog` opens a Kismet database as typed objects, for programs that need more than the common records. It is **experimental**: it was written from Kismet's source code and tested with made-up files only, so compare what it gives with what Kismet shows.
+
+```csharp
+using SpectrumTrace.Importers.Kismet;
+
+using KismetLog log = KismetLog.Open(Path.GetFullPath("capture.kismet"));
+foreach (KismetDevice device in log.Devices) {
+    Console.WriteLine($"{device.Id} {device.Type} {device.StrongestSignal}");
+
+    KismetDeviceDetails details = device.ReadDetails();
+    foreach (KismetNetwork network in details.Wifi?.AdvertisedNetworks ?? []) {
+        Console.WriteLine($"  {network.Ssid}, {network.Encryption}, channel {network.Channel}");
+    }
+
+    if (details.Bluetooth is { } bluetooth) {
+        Console.WriteLine($"  Company {bluetooth.CompanyId}, services {string.Join(", ", bluetooth.ServiceUuids)}");
+    }
+}
+```
+
+- **Devices come one at a time,** and the log keeps none of them, so a large file needs little memory. A device holds only the values of its row. `ReadDetails` gets the rest from the file, each time anew; keep the result if you need it again.
+- **What you have read stays readable** after the log is closed. `ReadDetails` and `ReadJson` then throw an `ObjectDisposedException`.
+- **What Kismet doesn't know is null** or an empty list, and so is what its version didn't write yet. Zeros that mean "not known" are left out.
+- **`Bluetooth`** has the same properties for devices from a scan and for those that a Bluetooth LE sniffer heard. `IsSniffed` tells them apart.
+- **`ReadJson`** gives Kismet's own description of a device, for everything that has no property here. Dispose of it after use.
+- **`Find`** gets one device by its radio and address.
+- **Damage:** rows without a radio or an address are left out, and details that can't be read have a `Problem`. `Notes` counts both.
+- **`Info.HasPendingChanges`** is true if Kismet is still running or crashed. Its latest changes then lie in a second file beside the database, and aren't read.
 
 ## From a capture to an identification
 
@@ -839,7 +874,7 @@ Damage can show up late in a file. Records read before that are fine, but don't 
 
 ## Threads
 
-A `DeviceIdentifier`, a `RuleSet`, a `RadioCatalog` and everything in `CaptureFormats` can be shared between threads. Update a `RegistryFolder` from one at a time. An `ICaptureReader` belongs to one.
+A `DeviceIdentifier`, a `RuleSet`, a `RadioCatalog` and everything in `CaptureFormats` can be shared between threads. Update a `RegistryFolder` from one at a time. An `ICaptureReader` or a `KismetLog` belongs to one.
 
 ## Limits
 
