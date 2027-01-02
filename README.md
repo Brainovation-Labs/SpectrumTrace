@@ -591,7 +591,7 @@ internal sealed class LocalFile(string path) : IFileSource {
 
 ## Kismet databases as objects
 
-`KismetLog` opens a Kismet database as typed objects, for programs that need more than the common records. It is **experimental**: it was written from Kismet's source code and tested with made-up files only, so compare what it gives with what Kismet shows.
+`KismetLog` opens a Kismet database as typed objects, for programs that need more than the common records. It is **experimental**: it was written from Kismet's source code. Wi-Fi and Bluetooth from a scan have been checked with real files that version 2025-09 wrote. All other radios, positions, data records and other versions have been tested with made-up files only, so compare what it gives with what Kismet shows.
 
 ```csharp
 using SpectrumTrace.Importers.Kismet;
@@ -623,9 +623,11 @@ foreach (KismetDevice device in log.Devices) {
 - **`ReadJson`** gives Kismet's own description of a device, for everything that has no property here. Dispose of it after use.
 - **`Find`** gets one device by its radio and address.
 - **`Sightings`** gives everything that was heard of one device. Kismet's files don't say which packets belong to a device, so the first use for any device goes through the whole file and builds an index. `BuildSightingIndex` does that at a moment of your choice, and can report progress and be canceled. The index needs 12 bytes of memory for each packet while it is built; beyond 256 MB it goes to a temporary file instead. `KismetLogOptions.SightingIndexMemory` changes the limit.
+- **Many devices have no sightings.** Version 2025-09 kept neither packets nor data records of what a Bluetooth scan found, and a machine behind an access point was never on the air itself. Such devices have only their row and details.
+- **Kismet's own counts differ** from the number of sightings. Kismet counts a frame that an access point passes on for the machine behind it, and leaves out control frames.
 - **A sighting is a `KismetPacket` or a `KismetDataRecord`.** Data records are what a receiver reported instead of a packet, such as the results of a Bluetooth scan. What Kismet kept as both is one sighting: a packet with a `DataRecord`.
 - **`Packets`** and **`DataRecords`** go through all of them, in the order of the file. `PacketsInTimeOrder` sorts by the second.
-- **`DeviceId`** names the radio that was heard. For a Wi-Fi frame it comes from the frame itself, because Kismet's `Source` can be a machine behind the access point. It is null for damaged packets, and for reports about cell towers that aren't packets.
+- **`DeviceId`** names the radio that was heard. For a Wi-Fi frame it comes from the frame itself, because Kismet's `Source` can be a machine behind the access point. It is null for damaged packets, for Wi-Fi frames that name only whom they are meant for, such as acknowledgments, and for reports about cell towers that aren't packets.
 - **`ReadBytes`** gives a whole packet, which can contain what people sent. It works only if you set `KismetLogOptions.AllowPacketContents`.
 - **`Alerts`**, **`Messages`** and **`Snapshots`** go through what Kismet warned about, its own log, and what it wrote down at regular times, such as the position of the receiver, the state of the computer and the readings of Geiger counters. `ReadJson` gives the contents of a snapshot.
 - **Damage:** rows without a radio or an address are left out, details that can't be read have a `Problem`, and a damaged alert has no `Text`. `Notes` counts all of them, and with an index also the sightings that belong to no device in the list.

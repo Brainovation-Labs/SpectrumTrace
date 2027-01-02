@@ -187,7 +187,7 @@ public sealed class KismetLogTests : IDisposable {
                 "dot11.advertisedssid.cloaked":1,"dot11.advertisedssid.channel":"36","dot11.advertisedssid.channel_width":80,"dot11.advertisedssid.ht_mode":"VHT80",
                 "dot11.advertisedssid.first_time":1772366400,"dot11.advertisedssid.last_time":1772366460,"dot11.advertisedssid.dot11d_country":"US ",
                 "dot11.advertisedssid.beacon_info":"AP-7","dot11.advertisedssid.wpa_mfp_supported":1,"dot11.advertisedssid.wpa_mfp_required":0,
-                "dot11.advertisedssid.dot11e_qbss_stations":0,"dot11.advertisedssid.wps_manuf":"Acme","dot11.advertisedssid.wps_model_name":"Router 7"}{{{close}}},
+                "dot11.advertisedssid.dot11e_qbss":1,"dot11.advertisedssid.dot11e_qbss_stations":0,"dot11.advertisedssid.wps_manuf":"Acme","dot11.advertisedssid.wps_model_name":"Router 7"}{{{close}}},
               "dot11.device.probed_ssid_map":{{{open}}}{"dot11.probedssid.ssid":"Home","dot11.probedssid.first_time":1772366400}{{{close}}},
               "dot11.device.client_map":{{{open}}}{"dot11.client.bssid":"02:00:00:00:00:01","dot11.client.last_time":1772366460}{{{close}}},
               "dot11.device.associated_client_map":{"02:00:00:00:00:02":"key"},
@@ -210,6 +210,12 @@ public sealed class KismetLogTests : IDisposable {
         Assert.Equal(3, wifi.RetryCount);
         Assert.Empty(wifi.RespondedNetworks);
     }
+
+    /// <summary>Kismet then writes 0, as for an access point that serves nobody.</summary>
+    [Fact]
+    public void An_access_point_that_does_not_say_how_many_devices_it_serves_has_no_count() => Assert.Null(Details("""
+        {"dot11.device":{"dot11.device.last_beaconed_ssid_record":{"dot11.advertisedssid.dot11e_qbss":0,"dot11.advertisedssid.dot11e_qbss_stations":0}}}
+        """).Wifi?.LastNetwork?.StationCount);
 
     [Fact]
     public void Scanned_and_sniffed_Bluetooth_devices_have_the_same_properties() {

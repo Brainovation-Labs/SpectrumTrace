@@ -94,7 +94,7 @@ internal static class KismetDetailsReader {
         OweSsid = network.TextOrNull("dot11.advertisedssid.owe_ssid"),
         SupportsManagementProtection = network.Flag("dot11.advertisedssid.wpa_mfp_supported"),
         RequiresManagementProtection = network.Flag("dot11.advertisedssid.wpa_mfp_required"),
-        StationCount = network.SmallCount("dot11.advertisedssid.dot11e_qbss_stations"),
+        StationCount = network.Flag("dot11.advertisedssid.dot11e_qbss") == true ? network.SmallCount("dot11.advertisedssid.dot11e_qbss_stations") : null,
         Wps = ReadWps(network),
     };
 

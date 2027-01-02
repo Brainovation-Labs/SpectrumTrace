@@ -65,7 +65,7 @@ public sealed record KismetNetwork {
 
     public bool? RequiresManagementProtection { get; init; }
 
-    /// <summary>How many devices the access point says it serves.</summary>
+    /// <summary>How many devices the access point says it serves. Null if it doesn't say.</summary>
     public int? StationCount { get; init; }
 
     /// <summary>What the access point says about itself for Wi-Fi Protected Setup (WPS).</summary>

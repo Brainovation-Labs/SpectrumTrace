@@ -7,8 +7,8 @@ using SpectrumTrace.Domain.Values;
 namespace SpectrumTrace.Importers.Kismet;
 
 /// <summary>
-/// A Kismet database (<c>.kismet</c>) as typed objects. Experimental: it was written from Kismet's source code and has
-/// been tested with made-up files only.
+/// A Kismet database (<c>.kismet</c>) as typed objects. Experimental: it was written from Kismet's source code. Wi-Fi
+/// and Bluetooth from a scan have been checked with real files of version 2025-09, everything else with made-up ones only.
 /// </summary>
 /// <remarks>
 /// Devices and packets are read from the file one at a time, and the log keeps none of them, so a large file needs hardly

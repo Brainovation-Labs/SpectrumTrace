@@ -42,7 +42,7 @@ public sealed class KismetPacket : KismetSighting {
 
     /// <summary>
     /// The address that Kismet calls the source. For Wi-Fi it can be a machine behind the access point that was never on
-    /// the air, so use <see cref="KismetSighting.DeviceId"/> for the radio that sent the packet.
+    /// the air, and for an acknowledgment it is the device that the frame was meant for, so use <see cref="KismetSighting.DeviceId"/> for the radio that sent the packet.
     /// </summary>
     public KismetAddress? Source { get; init; }
 
